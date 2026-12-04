@@ -1,0 +1,869 @@
+---
+title: "Cambio porcentual de los nutrientes respecto al control — Bernacchi (NUMEX N×P)"
+author: "Andrea Chávez"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Qué hace este cuaderno
+
+Hace **una sola cosa**: la figura del **cambio porcentual** de los nutrientes foliares
+con N, con P y con N+P **respecto al control**, en cada especie.
+
+Diferencia con la versión anterior: **ya no compara modelos**. El mejor modelo de cada
+especie y variable (aditivo `N + P` o con interacción `N * P`) se lee del archivo
+`model_selection_nutrients_Bernacchi_EN.csv`, que ya tiene la selección hecha. Así los
+números salen exactamente de los mismos modelos que las tablas del manuscrito.
+
+Orden del cuaderno:
+
+1. Paquetes
+2. Opciones (lo único que normalmente vas a tocar)
+3. Leer los datos
+4. Leer el mejor modelo de cada especie
+5. Cálculo del cambio porcentual (explicado paso a paso, con un ejemplo resuelto a mano)
+6. Figura
+7. Comprobación con las medias de los datos (opcional)
+8. Metodología resumida
+
+# Conceptos: medias y fórmulas
+
+## Media aritmética y media geométrica
+
+**Media aritmética** (la "media normal"): se suman los valores y se divide entre
+cuántos hay.
+
+> media aritmética = (x₁ + x₂ + … + xₙ) / n
+
+**Media geométrica**: lo mismo, pero con los logaritmos, y al final se deshace el log.
+
+> media geométrica = exp( (log x₁ + log x₂ + … + log xₙ) / n )
+
+(Equivale a la raíz n-ésima del producto de los valores.)
+
+**Ejemplo** con 3 árboles de P foliar: 0.6, 0.7 y 0.9 mg g⁻¹.
+
+| | Cálculo | Resultado |
+|---|---|---|
+| Aritmética | (0.6 + 0.7 + 0.9) / 3 | **0.733** |
+| Geométrica | logs: −0.511, −0.357, −0.105 → media: −0.324 → exp(−0.324) | **0.723** |
+
+La geométrica siempre sale **igual o un poco más baja** que la aritmética. Se parecen
+mucho cuando los valores varían poco, y se separan cuando hay valores muy dispersos o
+algún valor muy alto.
+
+**¿Qué media usa el cuaderno?** Depende de cómo se modela cada variable:
+
+| Variable | Modelo | Media que se compara |
+|---|---|---|
+| N y P foliar | log(nutriente) | **geométrica** |
+| Cociente N:P | N:P sin transformar | **aritmética** (normal) |
+
+- **N y P:** el modelo se ajusta con el logaritmo. Lo que estima es la *media de los
+  logs*; al volver con `exp()`, sale la media geométrica. Se trabaja en log porque los
+  nutrientes suelen tener unos pocos valores altos que "estiran" la media aritmética,
+  y porque la variación suele crecer con la media.
+- **N:P:** se modela sin log, igual que en las tablas del manuscrito, para que el
+  resultado se lea directamente como "el cociente N:P medio pasó de 20 a 15".
+
+## Fórmulas del % de cambio
+
+**Fórmula general** (T = valor del tratamiento, C = valor del control):
+
+> % de cambio = (T − C) / C × 100 = (T / C − 1) × 100
+
+Las dos formas son iguales: (T − C) / C = T/C − C/C = T/C − 1.
+
+**Con el modelo en log** (N y P foliar):
+
+1. El modelo da la media de log(nutriente) de cada tratamiento.
+2. Diferencia con el control, en log: **d = media_log(T) − media_log(C)**
+3. Restar logaritmos es dividir: **T / C = exp(d)** (cociente de medias geométricas)
+4. **% de cambio = (exp(d) − 1) × 100**
+5. IC 95 %: **(exp(d ± t × EE) − 1) × 100**, transformando cada extremo por separado
+   (por eso el intervalo no es simétrico).
+
+**Ejemplo:** media geométrica del control = 0.701 mg g⁻¹ y con P = 1.019 mg g⁻¹.
+
+- Fórmula general: (1.019 − 0.701) / 0.701 × 100 = **+45.4 %**
+- Con logs: d = log(1.019) − log(0.701) = 0.3741 → (exp(0.3741) − 1) × 100 = **+45.4 %**
+
+Es el mismo resultado: las dos fórmulas son la misma cuenta.
+
+**Con el modelo sin log** (cociente N:P):
+
+1. El modelo da la media (aritmética) del N:P de cada tratamiento: T y C.
+2. **% de cambio = (T − C) / C × 100** — la fórmula general, tal cual.
+3. IC 95 %: como el % es un cociente de dos estimaciones (T y C, cada una con su
+   incertidumbre), su IC se calcula de forma **aproximada** con el **método delta**:
+   se calcula el error estándar de log(T/C) combinando los errores de T y de C, se
+   construye el IC en log y se pasa a % con `(exp(·) − 1) × 100`. Por eso tampoco
+   es simétrico.
+4. p-valor: el de la diferencia **T − C** que da el modelo (el mismo tipo de prueba
+   que en las tablas del manuscrito).
+
+**Ejemplo:** N:P medio del control = 21.5 y con N = 28.3.
+(28.3 − 21.5) / 21.5 × 100 = **+32 %**.
+
+**Ojo con N+P:**
+
+- **En log (N y P):** los porcentajes **no se suman**, los cocientes **se
+  multiplican**. En un modelo aditivo, si N da ×1.2 (+20 %) y P da ×1.5 (+50 %), N+P
+  da ×1.2 × 1.5 = ×1.8 → **+80 %** (no +70 %).
+- **Sin log (N:P):** en un modelo aditivo lo que se suma son las **unidades**, no los
+  porcentajes. Si el control tiene 20, N suma +4 y P resta −6, N+P = 20 + 4 − 6 = 18
+  → **−10 %**. Como todos los % se dividen entre el mismo control, aquí sí se suman:
+  +20 % − 30 % = −10 %.
+
+Para generar el HTML: botón **Knit** en RStudio (o `Ctrl + Shift + K`).
+
+# 1. Paquetes
+
+```{r librerias}
+library(readxl)     # leer el Excel
+library(dplyr)      # filtrar y ordenar tablas
+library(lme4)       # modelos mixtos: lmer()
+library(lmerTest)   # añade p-valores y grados de libertad de Satterthwaite a lmer()
+library(emmeans)    # medias estimadas por el modelo y diferencias entre ellas
+library(ggplot2)    # la figura
+```
+
+# 2. Opciones
+
+## 2.1 Carpeta y archivos
+
+```{r carpeta}
+# Carpeta donde están el Excel de datos y el CSV de modelos.
+# Las salidas (figura y tabla) se guardan aquí mismo.
+CARPETA <- "C:/Users/Andrea/Downloads/NUMEX_preliminar/NUMEX_Bernacci/EEMEANS"
+
+knitr::opts_knit$set(root.dir = CARPETA)   # para el botón Knit
+if (interactive()) setwd(CARPETA)           # para cuando ejecutas los chunks a mano
+```
+
+```{r archivos}
+ARCHIVO_DATOS   <- "data_for_R_Bernacchi.xlsx"                  # datos de campo
+HOJA_DATOS      <- "data"                                       # hoja del Excel
+ARCHIVO_MODELOS <- "model_selection_nutrients_Bernacchi_EN.csv" # mejor modelo de cada uno
+```
+
+## 2.2 Qué nutrientes entran en la figura
+
+Cada fila de esta tabla es **un panel** de la figura. Para añadir o quitar un nutriente
+solo hay que añadir o borrar una fila (o un elemento en cada `c(...)`).
+
+- `columna`: la variable que se modela (se crea en la sección 3).
+- `escala`: cómo se modela esa variable.
+  - `"log"` → la columna está en logaritmo; el % compara **medias geométricas**.
+  - `"original"` → la columna está sin transformar; el % compara **medias aritméticas**
+    (la media normal).
+- `fila_csv`: el nombre de la variable en la columna `variable` del CSV de modelos.
+  De ahí se toma qué modelo usar.
+- `titulo_fig`: título del panel (en inglés, para el manuscrito).
+
+```{r nutrientes}
+NUTRIENTES <- data.frame(
+  columna    = c("logNmass",            "logPmass",            "NP"),
+  escala     = c("log",                 "log",                 "original"),
+  fila_csv   = c("logNmass",            "logPmass",            "N:P"),
+  titulo_fig = c("LNC (mass-based)", "LPC (mass-based)", "Leaf N:P ratio")
+)
+
+# N:P se modela SIN logaritmo (escala "original"), igual que en las tablas del
+# manuscrito y en la selección de modelo del CSV (fila "N:P"). Así el % de cambio es
+# entre medias aritméticas del cociente N:P, más fácil de interpretar.
+#
+# ¿Quieres añadir el carbono? Añade a cada c(...):
+#   columna = "logCmass", escala = "log", fila_csv = "logCmass",
+#   titulo_fig = "Leaf C (mass-based)"
+stopifnot(all(NUTRIENTES$escala %in% c("log", "original")))
+NUTRIENTES
+```
+
+## 2.3 Nombres de especie y aspecto de la figura
+
+```{r opciones-figura}
+# Nombres que se ven en la figura: "name_1" = Clarisia r.  |  "name_2" = C. racemosa
+NOMBRES <- "name_2"
+
+# Grados de libertad de Satterthwaite: los mismos que da summary(modelo) con lmerTest,
+# así los p coinciden con las tablas del manuscrito.
+emm_options(lmer.df = "satterthwaite")
+
+# Tamaño real de impresión
+TAMANO_LETRA <- 10
+ANCHO_MM     <- 180
+ALTO_MM      <- 95
+
+
+# Fondo según elevación. Deja activa UNA de las dos líneas COLORES_ELEV:
+# (a) colores originales (amarillo / verde claro / verde oscuro) — SILENCIADO
+# COLORES_ELEV <- c("1000 m" = "#FFD43B", "2000 m" = "#9BD18B", "3000 m" = "#1B5E20")
+# (b) escala de grises tentativa: más clara = más baja, más oscura = más alta.
+#     Con ALFA_FONDO = 0.20 el fondo queda en ~#F2F2F2 / #E5E5E5 / #D9D9D9.
+COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B0")
+ALFA_SOMBRA   <- 0.5
+COLORES_TRT  <- c("N" = "#c0392b",   # rojo = N
+                  "P" = "#0056B3",   # azul = P
+                  "N+P" = "#4D4D4D") # gris = N+P
+FORMAS_TRT   <- c("N" = 16, "P" = 15, "N+P" = 17)   # círculo, cuadrado, triángulo
+
+# Comprobación con las medias de los datos (sección 7): TRUE = hacerla, FALSE = saltarla
+HACER_COMPROBACION <- TRUE
+# Se marcan los casos en que el modelo y la media comparable de los datos difieren en
+# más de estos puntos porcentuales
+UMBRAL_AVISO <- 10
+
+estrellas <- function(p) {          # con el punto marginal (para la figura)
+  case_when(is.na(p) ~ "", p < 0.001 ~ "***", p < 0.01 ~ "**",
+            p < 0.05 ~ "*", p < 0.10 ~ "\u2022", TRUE ~ "")
+}
+
+
+asteriscos_tabla <- function(p) {   # igual que los de tu tabla (sin punto)
+  case_when(p < 0.001 ~ "***", p < 0.01 ~ "**", p < 0.05 ~ "*", TRUE ~ "")
+}
+```
+
+# 3. Leer los datos
+
+```{r datos}
+data <- read_excel(ARCHIVO_DATOS, sheet = HOJA_DATOS)
+
+# Crear las variables en logaritmo natural (log en R = ln)
+data$logNmass <- log(data$LNC)
+data$logPmass <- log(data$LPC)
+data$logCmass <- log(data$LCC)
+data$NP       <- data$`N:P`         # N:P sin transformar (se modela en escala original)
+data$logNP    <- log(data$`N:P`)    # por si alguna vez lo quieres en log
+
+# El bloque es un factor (una categoría), no un número
+data$Block <- factor(data$Bloque)
+
+# Comprobaciones: si algo falla, el cuaderno se detiene aquí con un mensaje
+stopifnot(all(data$N %in% c(0, 1)))                  # N codificado como 0 / 1
+stopifnot(all(data$P %in% c(0, 1)))                  # P codificado como 0 / 1
+stopifnot(all(NUTRIENTES$columna %in% names(data)))  # existen las columnas pedidas
+
+# Número de árboles en cada combinación de N y P
+table(N = data$N, P = data$P)
+```
+
+```{r especies}
+# Tabla de especies, ordenadas de 1000 a 3000 m.
+#   nombre_datos = como aparece en la columna species_label del Excel
+#   name_1       = como aparece en el CSV de modelos
+#   name_2       = nombre corto alternativo para la figura
+especies <- data.frame(
+  nombre_datos = c("Pouteria torta", "Clarisia racemosa", "Alchornea lojaensis",
+                   "Myrcia sp nov", "Hedyosmum purpurascens", "Weinmannia loxensis"),
+  name_1       = c("Pouteria t.", "Clarisia r.", "Alchornea l.",
+                   "Myrcia sp. nov.", "Hedyosmum p.", "Weinmannia l."),
+  name_2       = c("P. torta", "C. racemosa", "A. lojaensis",
+                   "Myrcia sp. nov.", "H. purpurascens", "W. loxensis"),
+  elevacion    = c("1000 m", "1000 m", "2000 m", "2000 m", "3000 m", "3000 m")
+)
+
+# Nombre que se verá en la figura (según la opción NOMBRES)
+especies$etiqueta <- especies[[NOMBRES]]
+
+# Comprobar que cada especie tiene datos
+for (i in 1:nrow(especies)) {
+  n_arboles <- sum(data$species_label == especies$nombre_datos[i])
+  if (n_arboles == 0) stop("No hay datos para: ", especies$nombre_datos[i])
+  cat(especies$etiqueta[i], ":", n_arboles, "árboles\n")
+}
+```
+
+# 4. Leer el mejor modelo de cada especie
+
+El CSV tiene una fila por especie y variable; la columna `selected_model` dice si el
+mejor modelo es `N + P` (aditivo) o `N * P` (con interacción).
+
+```{r leer-modelos}
+seleccion <- read.csv(ARCHIVO_MODELOS, check.names = FALSE, stringsAsFactors = FALSE)
+
+# Función pequeña: dada una especie (nombre del CSV) y una variable, devuelve el modelo
+modelo_elegido <- function(especie_csv, variable_csv) {
+  fila <- seleccion[seleccion$species == especie_csv &
+                    seleccion$variable == variable_csv, ]
+  if (nrow(fila) != 1) {
+    stop("No encuentro (o hay repetido) en el CSV: ", especie_csv, " / ", variable_csv)
+  }
+  fila$selected_model
+}
+
+# Tabla de qué modelo se usará en cada caso (para revisarla de un vistazo)
+tabla_modelos <- data.frame()
+for (j in 1:nrow(NUTRIENTES)) {
+  for (i in 1:nrow(especies)) {
+    tabla_modelos <- rbind(tabla_modelos, data.frame(
+      Nutriente = NUTRIENTES$columna[j],
+      Especie   = especies$etiqueta[i],
+      Modelo    = modelo_elegido(especies$name_1[i], NUTRIENTES$fila_csv[j])
+    ))
+  }
+}
+knitr::kable(tabla_modelos)
+```
+
+# 5. Cálculo del cambio porcentual
+
+## 5.1 La idea, paso a paso
+
+Para **cada nutriente** y **cada especie** se hace lo siguiente:
+
+**Paso 1 — Ajustar el modelo mixto.** `y` es el nutriente en log (N y P foliar) o sin
+transformar (N:P):
+
+- Aditivo: `y = b0 + bN·N + bP·P + (bloque)`
+- Interacción: `y = b0 + bN·N + bP·P + bNP·N·P + (bloque)`
+
+N y P valen 0 (no añadido) o 1 (añadido). El bloque es un efecto aleatorio: recoge que
+las parcelas del mismo bloque se parecen entre sí. Se ajusta con REML.
+
+**Paso 2 — Media de cada tratamiento.** Sustituyendo N y P por 0 o 1:
+
+| Tratamiento | N | P | Media (aditivo) | Media (interacción) |
+|---|---|---|---|---|
+| Control | 0 | 0 | b0 | b0 |
+| N | 1 | 0 | b0 + bN | b0 + bN |
+| P | 0 | 1 | b0 + bP | b0 + bP |
+| N+P | 1 | 1 | b0 + bN + bP | b0 + bN + bP + bNP |
+
+Estas son las **medias marginales estimadas** (`emmeans`). Son medias "del bloque
+promedio": el efecto aleatorio del bloque se fija en cero. Para N y P están en escala
+log; para N:P, en las unidades del cociente.
+
+**Paso 3 — Diferencia con el control.** Restando la fila del control:
+
+- N   → bN
+- P   → bP
+- N+P → bN + bP (aditivo)  ó  bN + bP + bNP (interacción)
+
+El modelo da el **error estándar** de cada diferencia y su **p-valor** (prueba t de
+que la diferencia es 0, con gl de Satterthwaite). Ningún p se corrige por
+comparaciones múltiples.
+
+**Paso 4 — Pasar a porcentaje.** Aquí las dos escalas se separan:
+
+*A) N y P foliar (modelo en log).* La diferencia `d` es una resta de logaritmos, y
+`log(A) − log(B) = log(A / B)`. Por eso:
+
+- `exp(d)` = cociente **tratamiento / control** (entre medias geométricas)
+- `% de cambio = (exp(d) − 1) × 100`
+- IC 95 %: `d ± t(0.975, gl) × EE` en log, y cada extremo se pasa a % con la misma
+  fórmula. Es exacto, y no es simétrico (más largo hacia arriba).
+
+*B) N:P (modelo sin log).* T y C son directamente las medias del N:P:
+
+- `% de cambio = (T − C) / C × 100`
+- IC 95 % (aproximado, **método delta**): el % depende de dos estimaciones con
+  incertidumbre (T y C), así que su error se obtiene combinando los errores de T y de
+  C. En la práctica, `emmeans` calcula el error estándar de `log(T/C)` con
+  `regrid(..., transform = "log")`; se construye el IC en log con los mismos gl que la
+  prueba de T − C y se pasa a % con `(exp(·) − 1) × 100`.
+- p-valor: el de la diferencia **T − C** (paso 3), la misma prueba que en las tablas
+  del manuscrito.
+
+**Cómo leerlo (en las dos escalas):**
+
+- **+40 %** → el tratamiento tiene 1.4 veces lo que tiene el control.
+- **−20 %** → tiene 0.8 veces lo del control.
+- **0 %** → igual que el control.
+- Si el IC **no cruza el 0 %**, el cambio es significativo (p < 0.05).
+
+**Detalles que conviene saber:**
+
+- N y P comparan **medias geométricas**; N:P compara **medias aritméticas**. En el
+  texto basta con "X % respecto al control"; la diferencia se explica en Métodos.
+- En log (N y P), con el modelo aditivo los porcentajes **no se suman**: los cocientes
+  se **multiplican** (+20 % y +50 % → ×1.2 × 1.5 = **+80 %**).
+- Sin log (N:P), con el modelo aditivo lo que se suma son las unidades, y como todos los
+  % se dividen entre el mismo control, los porcentajes **sí se suman**
+  (+20 % y −30 % → **−10 %**).
+- El % no depende de las unidades ni del nivel de partida, así que se puede comparar
+  entre especies.
+
+## 5.2 Ejemplo resuelto a mano (una especie, un nutriente)
+
+Aquí se hacen los pasos 1–4 "a mano" para un caso y se comprueba que da lo mismo que
+`emmeans`. Cambia estas dos líneas para ver otro caso (por ejemplo,
+`EJEMPLO_NUTRIENTE <- 3` para ver el N:P, en escala original).
+
+```{r ejemplo-opciones}
+EJEMPLO_ESPECIE   <- 5   # número de fila en la tabla 'especies' (5 = Hedyosmum)
+EJEMPLO_NUTRIENTE <- 2   # número de fila en la tabla 'NUTRIENTES' (2 = P, 3 = N:P)
+```
+
+```{r ejemplo}
+# --- Preparar el caso --------------------------------------------------------
+sp_datos  <- especies$nombre_datos[EJEMPLO_ESPECIE]
+sp_csv    <- especies$name_1[EJEMPLO_ESPECIE]
+columna   <- NUTRIENTES$columna[EJEMPLO_NUTRIENTE]
+escala    <- NUTRIENTES$escala[EJEMPLO_NUTRIENTE]
+fila_csv  <- NUTRIENTES$fila_csv[EJEMPLO_NUTRIENTE]
+
+d_sp <- data[data$species_label == sp_datos & !is.na(data[[columna]]), ]
+tipo <- modelo_elegido(sp_csv, fila_csv)
+cat("Especie:", sp_csv, "| Variable:", columna, "| Escala:", escala,
+    "| Modelo:", tipo, "\n\n")
+
+# --- Paso 1: ajustar el modelo ------------------------------------------------
+formula_ej <- as.formula(paste0("`", columna, "` ~ ", tipo, " + (1 | Block)"))
+# (las comillas ` ` permiten nombres de columna con símbolos raros)
+m_ej <- lmer(formula_ej, data = d_sp, REML = TRUE)
+b <- fixef(m_ej)          # coeficientes: b0, bN, bP (y bNP si hay interacción)
+print(round(b, 4))
+
+# --- Paso 2: media de cada tratamiento (tabla de la sección 5.1) ---------------
+bNP <- if ("N:P" %in% names(b)) b[["N:P"]] else 0   # 0 si el modelo es aditivo
+media_C  <- b[["(Intercept)"]]
+media_T  <- c(N     = media_C + b[["N"]],
+              P     = media_C + b[["P"]],
+              "N+P" = media_C + b[["N"]] + b[["P"]] + bNP)
+
+# --- Pasos 3 y 4: diferencia con el control y paso a % -------------------------
+if (escala == "log") {
+  # Las medias están en log: d = resta de logs; exp(d) = cociente
+  d <- media_T - media_C
+  a_mano <- data.frame(
+    Tratamiento      = names(media_T),
+    control_geom     = round(exp(media_C), 3),   # media geométrica del control
+    tratamiento_geom = round(exp(media_T), 3),   # media geométrica del tratamiento
+    d_log            = round(d, 4),
+    cociente         = round(exp(d), 3),         # veces el control
+    cambio_pct       = round((exp(d) - 1) * 100, 1)
+  )
+} else {
+  # Las medias están en unidades reales: fórmula general (T - C) / C * 100
+  a_mano <- data.frame(
+    Tratamiento = names(media_T),
+    control     = round(media_C, 2),             # media aritmética del control
+    tratamiento = round(media_T, 2),             # media aritmética del tratamiento
+    diferencia  = round(media_T - media_C, 2),   # T - C
+    cociente    = round(media_T / media_C, 3),   # T / C
+    cambio_pct  = round((media_T - media_C) / media_C * 100, 1)
+  )
+}
+cat("\nCálculo a mano:\n")
+print(a_mano, row.names = FALSE)
+```
+
+Al final de la sección 5.3 se repite este mismo caso con `emmeans`: la columna `pct`
+debe coincidir con `cambio_pct` de arriba (y `emmeans` añade el IC y el p).
+
+## 5.3 Función que hace los pasos 2–4 con `emmeans`
+
+```{r funcion-cambio}
+cambio_vs_control <- function(modelo, escala) {
+
+  # 1) Medias de las 4 combinaciones. Salen siempre en este orden:
+  #    1 = Control (N0 P0), 2 = N (N1 P0), 3 = P (N0 P1), 4 = N+P (N1 P1)
+  medias <- emmeans(modelo, ~ N * P, at = list(N = c(0, 1), P = c(0, 1)))
+  m <- summary(medias)$emmean
+
+  # 2) Cada tratamiento menos el control (el control es el nº 1)
+  restas <- contrast(medias, method = "trt.vs.ctrl", ref = 1, adjust = "none")
+  r <- summary(restas, infer = TRUE)
+  p <- r$p.value
+
+  if (escala == "log") {
+    # Modelo en log: la resta ya es log(T / C)
+    d     <- r$estimate
+    d_inf <- r$lower.CL
+    d_sup <- r$upper.CL
+    m     <- exp(m)                       # medias geométricas en unidades reales
+  } else {
+    # Modelo sin log: se pasan las medias a log para obtener log(T / C) y su IC
+    medias_log <- regrid(medias, transform = "log")
+    r_log <- summary(contrast(medias_log, method = "trt.vs.ctrl",
+                              ref = 1, adjust = "none"), infer = TRUE)
+    d     <- r_log$estimate
+    d_inf <- r_log$lower.CL
+    d_sup <- r_log$upper.CL
+  }
+
+  # 3) De log(T / C) a % de cambio
+  data.frame(
+    Treatment   = c("N", "P", "N+P"),
+    control     = m[1],
+    tratamiento = m[2:4],
+    p           = p,
+    pct         = (exp(d)     - 1) * 100,
+    pct_low     = (exp(d_inf) - 1) * 100,
+    pct_high    = (exp(d_sup) - 1) * 100
+  )
+}
+```
+
+#### 5.4. HELP Funcion cambio simplificada
+Se eliminan los pesos porque no entendia y se compara con la original.
+
+```{r funcion cambio simplificada}
+cambio_vs_control <- function(modelo, escala) {
+
+  # 1) Medias de las 4 combinaciones. Salen siempre en este orden:
+  #    1 = Control (N0 P0), 2 = N (N1 P0), 3 = P (N0 P1), 4 = N+P (N1 P1)
+  medias <- emmeans(modelo, ~ N * P, at = list(N = c(0, 1), P = c(0, 1)))
+  m <- summary(medias)$emmean
+
+  # 2) Cada tratamiento menos el control (el control es el nº 1)
+  restas <- contrast(medias, method = "trt.vs.ctrl", ref = 1, adjust = "none")
+  r <- summary(restas, infer = TRUE)
+  p <- r$p.value
+
+  if (escala == "log") {
+    # Modelo en log: la resta ya es log(T / C)
+    d     <- r$estimate
+    d_inf <- r$lower.CL
+    d_sup <- r$upper.CL
+    m     <- exp(m)   #se regresa # medias geométricas en unidades reales
+    
+  } else {
+    # Modelo sin log: se pasan las medias a log para obtener log(T / C) y su IC
+    medias_log <- regrid(medias, transform = "log")
+    r_log <- summary(contrast(medias_log, method = "trt.vs.ctrl",
+                              ref = 1, adjust = "none"), infer = TRUE)
+    d     <- r_log$estimate
+    d_inf <- r_log$lower.CL
+    d_sup <- r_log$upper.CL
+  }
+
+  # 3) De log(T / C) a % de cambio
+  data.frame(
+    Treatment   = c("N", "P", "N+P"),
+    control     = m[1],
+    tratamiento = m[2:4],
+    p           = p,
+    pct         = (exp(d)     - 1) * 100,
+    pct_low     = (exp(d_inf) - 1) * 100,
+    pct_high    = (exp(d_sup) - 1) * 100
+  )
+}
+```
+
+
+## 5.4 Todas las especies y nutrientes
+
+```{r calcular-todo}
+resultados <- data.frame()   # aquí se van acumulando las filas
+
+for (j in 1:nrow(NUTRIENTES)) {          # bucle 1: cada nutriente
+  for (i in 1:nrow(especies)) {          # bucle 2: cada especie
+
+    columna <- NUTRIENTES$columna[j]
+    escala  <- NUTRIENTES$escala[j]
+
+    # Datos de esta especie, sin valores vacíos en este nutriente
+    d_sp <- data[data$species_label == especies$nombre_datos[i] &
+                 !is.na(data[[columna]]), ]
+
+    # Modelo elegido (del CSV) y ajuste con REML
+    tipo    <- modelo_elegido(especies$name_1[i], NUTRIENTES$fila_csv[j])
+    formula <- as.formula(paste0("`", columna, "` ~ ", tipo, " + (1 | Block)"))
+    modelo  <- lmer(formula, data = d_sp, REML = TRUE,
+                    control = lmerControl(check.conv.singular = "ignore"))
+
+    # Pasos 2-4
+    tabla <- cambio_vs_control(modelo, escala)
+
+    # Añadir datos de identificación
+    tabla$panel     <- NUTRIENTES$titulo_fig[j]
+    tabla$columna   <- columna
+    tabla$escala    <- escala
+    tabla$especie   <- especies$etiqueta[i]
+    tabla$elevacion <- especies$elevacion[i]
+    tabla$modelo    <- tipo
+    tabla$n_arboles <- nrow(d_sp)
+    tabla$sig       <- estrellas(tabla$p)
+
+    resultados <- rbind(resultados, tabla)
+  }
+}
+
+# Orden fijo de especies, tratamientos y paneles (para la figura)
+resultados$especie   <- factor(resultados$especie,   levels = especies$etiqueta)
+resultados$Treatment <- factor(resultados$Treatment, levels = c("N", "P", "N+P"))
+resultados$panel     <- factor(resultados$panel,     levels = NUTRIENTES$titulo_fig)
+
+nrow(resultados)   # = nutrientes × 6 especies × 3 tratamientos
+
+# Control de coherencia entre IC y p. En escala log siempre coinciden. En escala
+# original (N:P) el IC es aproximado (método delta), así que en un caso muy al límite
+# (p cerca de 0.05) podría no coincidir con el p. Si pasa, aquí se avisa.
+ic_cruza_0 <- resultados$pct_low < 0 & resultados$pct_high > 0
+no_coincide <- (resultados$p < 0.05) == ic_cruza_0
+if (any(no_coincide)) {
+  cat("AVISO: en estos casos el IC y el p no coinciden (caso al límite):\n")
+  print(resultados[no_coincide, c("columna", "especie", "Treatment", "pct",
+                                  "pct_low", "pct_high", "p")])
+} else {
+  cat("IC y p coinciden en todos los casos.\n")
+}
+```
+
+
+Tabla con las cifras de la figura (se guarda también como CSV):
+
+```{r tabla}
+# Media_control y Media_trat: geométricas para N y P (escala log), aritméticas para N:P
+tabla_pct <- data.frame(
+  Nutriente   = resultados$columna,
+  Escala      = resultados$escala,
+  Especie     = resultados$especie,
+  Elevacion   = resultados$elevacion,
+  Modelo      = resultados$modelo,
+  Tratamiento = resultados$Treatment,
+  Media_control = signif(resultados$control, 3),
+  Media_trat    = signif(resultados$tratamiento, 3),
+  Cambio_pct  = round(resultados$pct, 1),
+  IC_95       = sprintf("[%.1f, %.1f]", resultados$pct_low, resultados$pct_high),
+  p           = signif(resultados$p, 2),
+  Sig         = resultados$sig
+)
+
+write.csv(tabla_pct, "percent_change_vs_control_Bernacchi.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(tabla_pct)
+```
+
+# 6. Figura
+
+Punto = % de cambio; barra = IC 95 %. La línea vertical es el 0 % (igual que el
+control): si la barra no la toca, el cambio es significativo. El fondo marca la
+elevación. Símbolos: • p < 0.10, \* p < 0.05, \*\* p < 0.01, \*\*\* p < 0.001.
+
+```{r figura, fig.width = 180/25.4, fig.height = 95/25.4}
+# Bandas de fondo por elevación. En el eje Y cada especie ocupa 1, 2, 3...,
+# así que 0.5–2.5 cubre las especies 1 y 2 (1000 m), etc.
+bandas <- data.frame(elevacion = c("1000 m", "2000 m", "3000 m"),
+                     ymin = c(0.5, 2.5, 4.5),
+                     ymax = c(2.5, 4.5, 6.5))
+
+separacion <- position_dodge(width = 0.65)   # separa N, P y N+P dentro de cada especie
+
+fig_pct <- ggplot(resultados,
+                  aes(x = pct, y = especie, colour = Treatment, shape = Treatment)) +
+  # fondo de elevación
+  geom_rect(data = bandas,
+            aes(xmin = -Inf, xmax = Inf, ymin = ymin, ymax = ymax, fill = elevacion),
+            inherit.aes = FALSE, alpha = ALFA_SOMBRA) +
+  # línea del 0 % (= control)
+  geom_vline(xintercept = 0, colour = "black", linewidth = 0.5) +
+  # IC 95 %
+  geom_errorbar(aes(xmin = pct_low, xmax = pct_high), width = 0.18,
+                orientation = "y", position = separacion, linewidth = 0.6) +
+  # % de cambio
+  geom_point(size = 2.4, position = separacion) +
+  # estrellas a la derecha de cada barra
+  geom_text(aes(label = sig, x = pct_high), hjust = -0.35, vjust = 0.5,
+            size = 3.2, fontface = "bold", colour = "black", show.legend = FALSE,
+            position = separacion) +
+  scale_y_discrete(limits = especies$etiqueta) +
+  scale_colour_manual(values = COLORES_TRT) +
+  scale_shape_manual(values = FORMAS_TRT) +
+  scale_fill_manual(values = COLORES_ELEV, name = "Elevation") +
+  scale_x_continuous(expand = expansion(mult = c(0.08, 0.25))) +
+  facet_wrap(~ panel, nrow = 1, scales = "free_x") +   # un panel por nutriente
+  labs(x = "Change relative to control (%, \u00b1 95% CI)", y = NULL,
+       colour = "Treatment", shape = "Treatment") +
+  theme_bw(base_size = TAMANO_LETRA) +
+  theme(axis.text.y        = element_text(face = "italic", colour = "black"),
+        axis.text.x        = element_text(angle = 45, hjust = 1, vjust = 1,
+                                          colour = "black"),
+        strip.text         = element_text(face = "bold", size = TAMANO_LETRA),
+        strip.background   = element_blank(),
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor   = element_blank(),
+        legend.position    = "bottom")
+
+ggsave("fig_percent_change_Bernacchi_EN.png", fig_pct,
+       width = ANCHO_MM, height = ALTO_MM, units = "mm", dpi = 300)
+fig_pct
+```
+
+# 7. Comprobación con las medias de los datos (opcional)
+
+Aquí se calcula el % de cambio **sin modelo**, directamente con las medias de los datos
+de cada tratamiento y la fórmula general `(T − C) / C × 100`. Se hace de dos maneras:
+
+- con la **media geométrica** de los datos, y
+- con la **media aritmética** de los datos (la "media normal").
+
+La columna **comparable** es la que usa la misma media que el modelo: la geométrica
+para N y P (modelo en log) y la aritmética para N:P (modelo sin log).
+
+**Para qué sirve:** es una comprobación. No sustituye al modelo, porque no tiene en
+cuenta el bloque, no usa el modelo seleccionado (aditivo o con interacción) y no da IC
+ni p. Si para algún caso el modelo y la media comparable de los datos difieren mucho,
+conviene revisarlo (bloques desbalanceados, valores extremos, un modelo aditivo que no
+se ajusta bien a N+P...).
+
+Se activa o desactiva con `HACER_COMPROBACION` en la sección 2.3.
+
+```{r comprobacion, eval = HACER_COMPROBACION}
+# Función: nombre del tratamiento a partir de N y P (0/1)
+nombre_trat <- function(N, P) {
+  ifelse(N == 0 & P == 0, "C",
+  ifelse(N == 1 & P == 0, "N",
+  ifelse(N == 0 & P == 1, "P", "N+P")))
+}
+
+crudo <- data.frame()   # aquí se acumulan los resultados
+
+for (j in 1:nrow(NUTRIENTES)) {
+  for (i in 1:nrow(especies)) {
+
+    columna <- NUTRIENTES$columna[j]
+    escala  <- NUTRIENTES$escala[j]
+    d_sp <- data[data$species_label == especies$nombre_datos[i] &
+                 !is.na(data[[columna]]), ]
+
+    # Valores en unidades reales: si la columna está en log, exp() la devuelve a su
+    # escala original (mg g-1); si ya está en escala original (N:P), se usa tal cual.
+    if (escala == "log") {
+      valor <- exp(d_sp[[columna]])
+    } else {
+      valor <- d_sp[[columna]]
+    }
+    trat  <- nombre_trat(d_sp$N, d_sp$P)
+
+    # Media de cada tratamiento (C, N, P, N+P)
+    media_arit <- tapply(valor, trat, mean)                       # aritmética
+    media_geom <- tapply(valor, trat, function(x) exp(mean(log(x))))  # geométrica
+
+    # Fórmula general: (T - C) / C * 100, para N, P y N+P
+    for (t in c("N", "P", "N+P")) {
+      pct_geom <- (media_geom[[t]] - media_geom[["C"]]) / media_geom[["C"]] * 100
+      pct_arit <- (media_arit[[t]] - media_arit[["C"]]) / media_arit[["C"]] * 100
+      crudo <- rbind(crudo, data.frame(
+        columna   = columna,
+        especie   = especies$etiqueta[i],
+        Treatment = t,
+        n_control = sum(trat == "C"),
+        n_trat    = sum(trat == t),
+        pct_geom_datos = pct_geom,
+        pct_arit_datos = pct_arit,
+        # la media comparable con el modelo: geométrica (log) o aritmética (original)
+        pct_comparable = if (escala == "log") pct_geom else pct_arit
+      ))
+    }
+  }
+}
+
+# Unir con los resultados del modelo (sección 5.4)
+comparacion <- merge(
+  data.frame(columna   = resultados$columna,
+             especie   = as.character(resultados$especie),
+             Treatment = as.character(resultados$Treatment),
+             escala    = resultados$escala,
+             modelo    = resultados$modelo,
+             pct_modelo = resultados$pct),
+  crudo,
+  by = c("columna", "especie", "Treatment")
+)
+
+# Diferencia entre el modelo y la media comparable de los datos (puntos porcentuales)
+comparacion$dif_modelo_vs_datos <- comparacion$pct_modelo - comparacion$pct_comparable
+comparacion$revisar <- ifelse(abs(comparacion$dif_modelo_vs_datos) > UMBRAL_AVISO,
+                              "revisar", "")
+
+# Ordenar igual que la figura
+comparacion$especie   <- factor(comparacion$especie, levels = especies$etiqueta)
+comparacion$Treatment <- factor(comparacion$Treatment, levels = c("N", "P", "N+P"))
+orden_nutriente <- match(comparacion$columna, NUTRIENTES$columna)  # orden de NUTRIENTES
+comparacion <- comparacion[order(orden_nutriente, comparacion$especie,
+                                 comparacion$Treatment), ]
+
+# Redondear para mostrar
+tabla_comp <- comparacion
+num <- c("pct_modelo", "pct_geom_datos", "pct_arit_datos", "pct_comparable",
+         "dif_modelo_vs_datos")
+tabla_comp[num] <- round(tabla_comp[num], 1)
+
+write.csv(tabla_comp, "percent_change_model_vs_raw_means_Bernacchi.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+
+knitr::kable(tabla_comp, row.names = FALSE,
+             col.names = c("Variable", "Especie", "Trat.", "Escala", "Modelo usado",
+                           "% modelo", "n control", "n trat.",
+                           "% media geom. datos", "% media arit. datos",
+                           "% comparable", "Dif. modelo − datos", ""))
+```
+
+**Cómo leer esta tabla:**
+
+- `% modelo` es lo que sale en la figura.
+- `% comparable` (la media geométrica para N y P, la aritmética para N:P) debería
+  estar **cerca** de `% modelo`. Con el modelo con interacción y bloques balanceados,
+  suelen coincidir casi exactamente. Con el modelo aditivo pueden diferir más en N y P
+  solos, porque el modelo supone que el efecto de N es el mismo con P y sin P, mientras
+  que la media de los datos compara cada tratamiento solo con el control.
+- Las dos medias de los datos (geométrica y aritmética) suelen parecerse. Si se separan
+  mucho, los datos de ese tratamiento están muy dispersos o tienen algún valor extremo.
+- `revisar` marca los casos donde el modelo y la media comparable difieren en más de
+  `UMBRAL_AVISO` puntos porcentuales.
+
+# 8. Metodología resumida
+
+## En español
+
+Para cada especie y variable foliar se ajustó un modelo lineal mixto con la adición de
+N y de P (codificadas 0/1) como efectos fijos y el bloque como efecto aleatorio (lme4,
+REML). Las concentraciones de N y P por masa se transformaron con logaritmo natural; el
+cociente N:P se analizó sin transformar para facilitar su interpretación. La estructura
+de efectos fijos (aditiva, N + P, o con interacción, N × P) fue la seleccionada
+previamente mediante una prueba de razón de verosimilitudes (p < 0.05). A partir de
+cada modelo se obtuvieron las medias marginales estimadas de los cuatro tratamientos
+(emmeans) y la diferencia de cada tratamiento (N, P, N+P) respecto al control, con su
+p-valor (grados de libertad de Satterthwaite, sin corrección por comparaciones
+múltiples). El cambio porcentual se calculó como (T − C) / C × 100, donde T y C son las
+medias estimadas del tratamiento y del control. Para N y P (modelos en logaritmo) se
+obtuvo como (e^d − 1) × 100, siendo d la diferencia en escala logarítmica; corresponde
+al cambio relativo entre medias geométricas, y su IC 95 % se obtuvo transformando del
+mismo modo los extremos del IC de d. Para N:P (modelo sin transformar) corresponde al
+cambio relativo entre medias aritméticas; su IC 95 % se aproximó con el método delta
+sobre log(T/C). Como comprobación, el cambio porcentual también se calculó directamente
+a partir de las medias geométricas y aritméticas de cada tratamiento en los datos
+originales, sin modelo.
+
+## In English
+
+For each species and leaf variable, we fitted a linear mixed model with N and P
+addition (coded 0/1) as fixed effects and block as a random intercept (lme4, REML).
+Mass-based N and P concentrations were natural-log-transformed; the N:P ratio was
+analysed untransformed to ease interpretation. The fixed-effect structure (additive,
+N + P, or interactive, N × P) was the one previously selected by a likelihood-ratio
+test (p < 0.05). From each model we obtained estimated marginal means for the four
+treatments (emmeans) and the difference between each treatment (N, P, N+P) and the
+control, with p-values (Satterthwaite degrees of freedom, no multiplicity adjustment).
+Percent change was calculated as (T − C) / C × 100, where T and C are the estimated
+treatment and control means. For N and P (log-scale models) this was obtained as
+(e^d − 1) × 100, where d is the difference on the log scale; it represents the
+relative change in geometric means, and its 95 % CI was obtained by back-transforming
+the CI limits of d. For N:P (untransformed model) it represents the relative change in
+arithmetic means, and its 95 % CI was approximated with the delta method on log(T/C).
+As a check, percent changes were also computed directly from the raw geometric and
+arithmetic treatment means, without a model.
+
+# Archivos que genera
+
+- `fig_percent_change_Bernacchi_EN.png` — la figura.
+- `percent_change_vs_control_Bernacchi.csv` — las cifras de la figura.
+- `percent_change_model_vs_raw_means_Bernacchi.csv` — la comprobación de la sección 7
+  (solo si `HACER_COMPROBACION <- TRUE`).
+- Este HTML, al pulsar **Knit**.
+
+```{r session}
+sessionInfo()
+```

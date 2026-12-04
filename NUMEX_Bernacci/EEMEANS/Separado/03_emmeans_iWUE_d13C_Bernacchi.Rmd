@@ -1,0 +1,672 @@
+---
+title: "Medias marginales estimadas (emmeans) de iWUE y δ13C, con boxplots — Bernacchi (NUMEX N×P)"
+author: "Andrea Chávez"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Qué hace este cuaderno
+
+Figuras de **iWUE** y **δ13C** con boxplots, **a partir de los resultados del cuaderno
+de modelos** (`models_physiological_...`). Este cuaderno **no vuelve a elegir modelos**.
+
+```
+ model_selection_physio_...csv  ──►  qué modelo usar (N + P o N * P)
+                                          │
+ data_for_R_Bernacchi.xlsx  ─────────────►├──►  ajusta SOLO ese modelo
+                                          │
+ models_physiological_...xlsx  ──►  COMPRUEBA que los coeficientes son los mismos
+                                          │      (si algo no cuadra, se para y te dice dónde)
+                                          ▼
+                              medias marginales + IC  ──►  figura
+```
+
+**¿Por qué sigue ajustando el modelo?** La tabla de coeficientes no contiene lo
+necesario para la figura:
+
+- los **intervalos de confianza de cada media** (dependen de las covarianzas entre
+  coeficientes, que no están en la tabla);
+- el contraste **N+P vs control**, que no es ningún coeficiente
+  (es `N + P + N:P` y su p-valor necesita esas mismas covarianzas).
+
+Por eso el cuaderno ajusta exactamente el modelo que eligió tu otro cuaderno y
+**comprueba automáticamente** (sección 3) que estimados, errores estándar, p-valores,
+asteriscos y n son los de tu tabla. Si todo coincide, la figura y la tabla son, por
+construcción, el mismo resultado; no tienes que revisarlo a mano.
+
+**De dónde sale cada símbolo de la figura** (contraste contra el control, p sin ajustar):
+
+| Tratamiento | Origen | ¿Está en tu tabla? |
+|---|---|---|
+| N   | coeficiente `N` del modelo | sí — comprobado |
+| P   | coeficiente `P` del modelo | sí — comprobado |
+| N+P | contraste `N + P (+ N:P)` del mismo modelo | no — se calcula aquí |
+
+Símbolos: `***` p < 0.001, `**` p < 0.01, `*` p < 0.05, `•` (punto) 0.05 ≤ p < 0.10.
+
+Para generar el HTML: botón **Knit** (o `Ctrl + Shift + K`).
+
+```{r librerias}
+library(readxl)
+library(dplyr)
+library(purrr)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(ggplot2)
+library(patchwork)
+```
+
+# 1. Opciones
+
+```{r carpeta}
+CARPETA <- "C:/Users/Andrea/Downloads/NUMEX_preliminar/NUMEX_Bernacci/EEMEANS"
+knitr::opts_knit$set(root.dir = CARPETA)   # para el botón Knit
+if (interactive()) setwd(CARPETA)           # para cuando ejecutas los chunks a mano
+```
+
+```{r opciones}
+# ---- Archivos de entrada (en CARPETA) --------------------------------------
+ARCHIVO           <- "data_for_R_Bernacchi.xlsx"            # datos de los árboles
+HOJA              <- "data"
+ARCHIVO_SELECCION <- "model_selection_physio_Bernacchi_EN.csv"   # modelo elegido
+ARCHIVO_COEF      <- "models_physiological_Bernacchi_EN.xlsx"    # tabla de coeficientes
+
+# Las columnas de datos NO se escriben aquí: se toman del CSV de selección, que
+# guarda el nombre exacto que usó tu otro cuaderno (p. ej. "iWUE_Bernacchi (μmol/mol)"
+# y "δ13C (‰ v.s.V-PDB)"). Así no hay que teclear µ, δ ni ‰.
+
+# Etiquetas del eje Y en la figura
+ETIQUETAS <- c(iWUE = "iWUE (\u00b5mol mol\u207b\u00b9)",
+               d13C = "\u03b4\u00b9\u00b3C (\u2030)")
+
+# ¿Qué hacer si el modelo de aquí no reproduce tu tabla de coeficientes?
+#   TRUE  = parar y enseñar las diferencias (recomendado)
+#   FALSE = enseñar las diferencias y seguir
+PARAR_SI_DIFIERE <- TRUE
+
+NOMBRES  <- "name_2"   # en la figura: "name_1" = Clarisia r. ; "name_2" = C. racemosa
+N_MINIMO <- 3          # celdas con menos árboles -> "n=" en rojo
+
+# ---- Dibujo -----------------------------------------------------------------
+DESPLAZAMIENTO <- 0.05  # separación boxplot (izq.) / media (der.). 0 = superpuestos
+ANCHO_CAJA     <- 0.50
+ALFA_CAJA      <- 0.45
+TAMANO_MEDIA   <- 2.2
+GROSOR_IC      <- 0.6
+TAMANO_PUNTO_MARGINAL <- 1.1
+
+# Fondo según elevación. Deja activa UNA de las dos líneas COLORES_ELEV:
+# (a) colores originales (amarillo / verde claro / verde oscuro) — SILENCIADO
+# COLORES_ELEV <- c("1000 m" = "#FFD43B", "2000 m" = "#9BD18B", "3000 m" = "#1B5E20")
+# (b) escala de grises tentativa: más clara = más baja, más oscura = más alta.
+#     Con ALFA_FONDO = 0.20 el fondo queda en ~#F2F2F2 / #E5E5E5 / #D9D9D9.
+COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B")
+ALFA_FONDO   <- 0.5
+
+LETRA        <- 9     # puntos, a tamaño real
+ANCHO_MM     <- 180   # ancho útil A4
+ALTO_FILA_MM <- 68    # alto de cada fila (iWUE o δ13C)
+PROPORCION   <- 1.8   # alto/ancho de cada panel
+
+emm_options(lmer.df = "satterthwaite")   # mismos gl que lmerTest::summary()
+```
+
+# 2. Leer los tres archivos
+
+```{r datos}
+data <- read_excel(ARCHIVO, sheet = HOJA) %>% mutate(Block = factor(Bloque))
+
+# Convierte cualquier nombre largo de variable en una clave simple ("iWUE" o "d13C").
+# Sirve para emparejar los tres archivos aunque cada uno escriba el nombre distinto
+# (el CSV dice "δ13C (‰ v.s.V-PDB)", la tabla de coeficientes "δ13C cellulose ...").
+clave_de <- function(x) {
+  case_when(grepl("iWUE", x, ignore.case = TRUE) ~ "iWUE",
+            grepl("13C",  x, ignore.case = TRUE) ~ "d13C",
+            TRUE ~ NA_character_)
+}
+
+# --- Qué columnas usar: las MISMAS que usó tu otro cuaderno ---------------------
+nombres_csv <- unique(read.csv(ARCHIVO_SELECCION, check.names = FALSE,
+                               encoding = "UTF-8")$variable)
+
+# Si el nombre no es idéntico carácter a carácter (μ griega vs µ micro, etc.), se
+# compara quitando todo lo que no sea letra o número: "iWUEBernacchimolmol".
+simplificar <- function(x) gsub("[^A-Za-z0-9]", "", iconv(x, "UTF-8", "ASCII", sub = ""))
+
+buscar_columna <- function(nombre) {
+  if (nombre %in% names(data)) return(nombre)
+  hit <- names(data)[simplificar(names(data)) == simplificar(nombre)]
+  if (length(hit) != 1) {
+    message("Columnas del Excel de datos:\n  ", paste(names(data), collapse = "\n  "))
+    stop("No encuentro en ", ARCHIVO, " la columna '", nombre, "' que usa ",
+         ARCHIVO_SELECCION, " (", length(hit), " coincidencias).\n",
+         "La lista completa de columnas está justo encima de este error.", call. = FALSE)
+  }
+  hit
+}
+
+VARIABLES <- data.frame(clave   = clave_de(nombres_csv),
+                        columna = vapply(nombres_csv, buscar_columna, character(1)),
+                        stringsAsFactors = FALSE, row.names = NULL)
+stopifnot(!anyNA(VARIABLES$clave), !anyDuplicated(VARIABLES$clave))
+VARIABLES <- VARIABLES[order(match(VARIABLES$clave, c("iWUE", "d13C"))), ]  # iWUE arriba
+VARIABLES$etiqueta <- unname(ETIQUETAS[VARIABLES$clave])
+VARIABLES   # comprueba: deben ser iWUE_Bernacchi y δ13C (‰ v.s.V-PDB)
+
+stopifnot(all(data$N %in% c(0, 1)), all(data$P %in% c(0, 1)))
+```
+
+```{r especies}
+especies <- data.frame(
+  nombre_datos = c("Pouteria torta", "Clarisia racemosa", "Alchornea lojaensis",
+                   "Myrcia sp nov", "Hedyosmum purpurascens", "Weinmannia loxensis"),
+  name_1       = c("Pouteria t.", "Clarisia r.", "Alchornea l.",
+                   "Myrcia sp. nov.", "Hedyosmum p.", "Weinmannia l."),
+  name_2       = c("P. torta", "C. racemosa", "A. lojaensis",
+                   "Myrcia sp. nov.", "H. purpurascens", "W. loxensis"),
+  elevacion    = c("1000 m", "1000 m", "2000 m", "2000 m", "3000 m", "3000 m"),
+  stringsAsFactors = FALSE
+)
+# Los archivos del otro cuaderno usan name_1 ("Pouteria t."); la figura usa NOMBRES.
+especies$figura <- especies[[NOMBRES]]
+ELEVACION <- setNames(especies$elevacion, especies$figura)
+
+species_data <- setNames(
+  lapply(especies$nombre_datos, function(sp) filter(data, species_label == sp)),
+  especies$figura)
+stopifnot(all(sapply(species_data, nrow) > 0))
+```
+
+## 2.1 Modelo elegido por el otro cuaderno
+
+```{r seleccion}
+seleccion <- read.csv(ARCHIVO_SELECCION, check.names = FALSE, encoding = "UTF-8") %>%
+  transmute(name_1 = species, clave = clave_de(variable), modelo = selected_model,
+            LRT_p)
+
+stopifnot(!anyNA(seleccion$clave), all(seleccion$modelo %in% c("N + P", "N * P")))
+seleccion
+```
+
+## 2.2 Tabla de coeficientes del otro cuaderno
+
+Cada celda de tu Excel tiene la forma `-13.14* (SE = 5.71, p = 0.047)`. Aquí se
+separa en sus partes: estimado, asteriscos, SE y p.
+
+```{r coeficientes}
+coef_ancha <- read_excel(ARCHIVO_COEF, sheet = 1)
+
+# Cada columna (menos "Term") se llama "variable | elevación | especie"
+coef_tabla <- map_dfr(names(coef_ancha)[-1], function(col) {
+  partes <- trimws(strsplit(col, "|", fixed = TRUE)[[1]])
+  celdas <- coef_ancha[[col]]
+  data.frame(clave = clave_de(partes[1]), name_1 = partes[3],
+             Term = coef_ancha$Term, celda = as.character(celdas),
+             stringsAsFactors = FALSE)
+})
+
+# n de cada modelo
+n_tabla <- coef_tabla %>%
+  filter(Term == "n (obs.)") %>%
+  transmute(clave, name_1, n_tabla = as.integer(celda))
+
+# Coeficientes: separar "estimado*** (SE = x, p = y)"
+patron_celda <- "^\\s*(-?[0-9.]+)(\\**)\\s*\\(SE = ([0-9.]+), p = ([<0-9.]+)\\)\\s*$"
+coef_tabla <- coef_tabla %>%
+  filter(Term %in% c("(Intercept)", "N", "P", "N:P"), !is.na(celda)) %>%
+  mutate(ok        = grepl(patron_celda, celda),
+         est_tabla = as.numeric(sub(patron_celda, "\\1", celda)),
+         ast_tabla = sub(patron_celda, "\\2", celda),
+         se_tabla  = as.numeric(sub(patron_celda, "\\3", celda)),
+         p_tabla   = as.numeric(sub("<", "", sub(patron_celda, "\\4", celda))))
+
+if (any(!coef_tabla$ok)) {
+  print(filter(coef_tabla, !ok))
+  stop("Algunas celdas de ", ARCHIVO_COEF, " no tienen el formato esperado.")
+}
+stopifnot(!anyNA(coef_tabla$clave))
+head(select(coef_tabla, clave, name_1, Term, est_tabla, ast_tabla, se_tabla, p_tabla), 8)
+```
+
+# 3. Ajustar el modelo elegido y comprobarlo contra tu tabla
+
+```{r funciones}
+NIVELES <- c("C", "N", "P", "N+P")
+
+ajustar <- function(d, columna, rhs) {
+  f <- as.formula(paste0("`", columna, "` ~ ", rhs, " + (1 | Block)"))
+  suppressMessages(suppressWarnings(
+    lmer(f, data = d, REML = TRUE,
+         control = lmerControl(check.conv.singular = "ignore"))))
+}
+
+estrellas <- function(p) {          # con el punto marginal (para la figura)
+  case_when(is.na(p) ~ "", p < 0.001 ~ "***", p < 0.01 ~ "**",
+            p < 0.05 ~ "*", p < 0.10 ~ "\u2022", TRUE ~ "")
+}
+asteriscos_tabla <- function(p) {   # igual que los de tu tabla (sin punto)
+  case_when(p < 0.001 ~ "***", p < 0.01 ~ "**", p < 0.05 ~ "*", TRUE ~ "")
+}
+
+# Medias marginales de las 4 celdas + contraste de cada una contra el control.
+# Cada celda se busca por sus valores de N y P (nunca por posición).
+medias_y_contrastes <- function(m) {
+  emm <- emmeans(m, ~ N * P, at = list(N = c(0, 1), P = c(0, 1)))
+  rej <- as.data.frame(emm)
+  fila  <- function(n, p) which(rej$N == n & rej$P == p)
+  pesos <- function(n, p) { v <- rep(0, nrow(rej)); v[fila(n, p)] <- 1; v[fila(0, 0)] <- -1; v }
+  metodo <- list("N" = pesos(1, 0), "P" = pesos(0, 1), "N+P" = pesos(1, 1))
+
+  ct <- as.data.frame(summary(contrast(emm, method = metodo, adjust = "none"),
+                              infer = c(TRUE, TRUE)))
+  rej$Treatment <- factor(
+    ifelse(rej$N == 0 & rej$P == 0, "C",
+    ifelse(rej$N == 1 & rej$P == 0, "N",
+    ifelse(rej$N == 0 & rej$P == 1, "P", "N+P"))), levels = NIVELES)
+
+  left_join(rej,
+            transmute(ct, Treatment = factor(as.character(contrast), levels = NIVELES),
+                      diff_vs_C = estimate, diff_low = lower.CL, diff_high = upper.CL,
+                      p_none = p.value),
+            by = "Treatment")
+}
+```
+
+```{r ajustar-todo}
+resultados <- list()
+for (i in seq_len(nrow(VARIABLES))) {
+  v <- VARIABLES[i, ]
+  for (k in seq_len(nrow(especies))) {
+    sp_fig <- especies$figura[k]
+    sp_n1  <- especies$name_1[k]
+
+    modelo <- seleccion$modelo[seleccion$clave == v$clave & seleccion$name_1 == sp_n1]
+    if (length(modelo) != 1) {
+      stop("No hay (o hay más de un) modelo seleccionado para ", v$clave, " / ", sp_n1,
+           " en ", ARCHIVO_SELECCION)
+    }
+
+    d <- species_data[[sp_fig]] %>% filter(!is.na(.data[[v$columna]]))
+    m <- ajustar(d, v$columna, modelo)
+
+    crudos <- d %>%
+      transmute(y = .data[[v$columna]],
+                Treatment = factor(
+                  ifelse(N == 0 & P == 0, "C",
+                  ifelse(N == 1 & P == 0, "N",
+                  ifelse(N == 0 & P == 1, "P", "N+P"))), levels = NIVELES))
+    rej <- medias_y_contrastes(m) %>%
+      left_join(count(crudos, Treatment, name = "n_obs"), by = "Treatment") %>%
+      mutate(sig = estrellas(p_none))
+
+    resultados[[paste(v$clave, sp_fig)]] <- list(
+      clave = v$clave, etiqueta = v$etiqueta, especie = sp_fig, name_1 = sp_n1,
+      modelo = modelo, m = m, n = nrow(d), rej = rej, crudos = crudos)
+  }
+}
+length(resultados)   # 2 variables × 6 especies = 12
+```
+
+## 3.1 Comprobación automática
+
+Para cada coeficiente se compara lo que da el modelo de aquí con tu tabla, con la
+tolerancia del redondeo de la tabla (2 decimales en estimado y SE, 3 en p).
+También se comprueba que coinciden los asteriscos, la n y que el término `N:P` está
+en la tabla solo cuando el modelo elegido es `N * P`.
+
+```{r comprobacion}
+TOL_EST <- 0.0051   # medio centésimo (+ margen numérico)
+TOL_P   <- 0.00051  # medio milésimo
+
+aqui <- map_dfr(resultados, function(r) {
+  co <- as.data.frame(summary(r$m)$coefficients)
+  data.frame(clave = r$clave, name_1 = r$name_1, Term = rownames(co),
+             est_aqui = co$Estimate, se_aqui = co$`Std. Error`, p_aqui = co$`Pr(>|t|)`,
+             n_aqui = r$n, modelo = r$modelo, stringsAsFactors = FALSE)
+})
+
+comprobacion <- full_join(aqui, coef_tabla, by = c("clave", "name_1", "Term")) %>%
+  left_join(n_tabla, by = c("clave", "name_1")) %>%
+  mutate(
+    dif_est = abs(est_aqui - est_tabla),
+    dif_se  = abs(se_aqui  - se_tabla),
+    dif_p   = abs(p_aqui   - p_tabla),
+    problema = case_when(
+      is.na(est_aqui)  ~ "término en la tabla pero no en el modelo elegido",
+      is.na(est_tabla) ~ "término en el modelo elegido pero no en la tabla",
+      n_aqui != n_tabla ~ paste0("n distinta (aquí ", n_aqui, ", tabla ", n_tabla, ")"),
+      dif_est > TOL_EST ~ "estimado distinto",
+      dif_se  > TOL_EST ~ "SE distinto",
+      dif_p   > TOL_P   ~ "p distinto",
+      asteriscos_tabla(p_aqui) != ast_tabla ~ "asteriscos distintos",
+      TRUE ~ ""))
+
+problemas <- filter(comprobacion, problema != "")
+cat("Coeficientes comprobados:", nrow(comprobacion), "\n")
+
+if (nrow(problemas) == 0) {
+  cat("OK: el modelo de este cuaderno reproduce tu tabla de coeficientes",
+      "(estimados, SE, p, asteriscos y n).\n",
+      "Los símbolos de N y P en la figura son los mismos que los de la tabla.\n")
+} else {
+  print(select(problemas, clave, name_1, Term, modelo, est_aqui, est_tabla,
+               p_aqui, p_tabla, n_aqui, n_tabla, problema))
+  if (PARAR_SI_DIFIERE) {
+    # Las diferencias van dentro del mensaje: con Knit, el HTML no llega a crearse
+    # y este mensaje es lo único que ves.
+    lineas <- with(problemas, sprintf("  %s | %s | %s : %s (aquí %.3f / tabla %.3f)",
+                                      clave, name_1, Term, problema, est_aqui, est_tabla))
+    stop("El modelo de aquí NO reproduce ", ARCHIVO_COEF, ":\n",
+         paste(lineas, collapse = "\n"), "\n",
+         "Causas típicas: otro archivo de datos, filas filtradas en el otro cuaderno, ",
+         "otra codificación de N/P o un modelo distinto en el CSV.\n",
+         "(Con PARAR_SI_DIFIERE <- FALSE el cuaderno sigue y enseña esta tabla en el HTML.)",
+         call. = FALSE)
+  }
+}
+```
+
+## 3.2 Contrastes que dibuja la figura
+
+`origen` dice si el número está en tu tabla (`coeficiente`) o solo aquí (`contraste`).
+
+```{r tabla-contrastes}
+contrastes <- map_dfr(resultados, function(r) {
+  r$rej %>%
+    filter(Treatment != "C") %>%
+    transmute(variable = r$clave, especie = r$especie, modelo = r$modelo,
+              contraste = as.character(Treatment),
+              origen = ifelse(Treatment == "N+P", "contraste (no está en la tabla)",
+                              "coeficiente (comprobado)"),
+              n_obs, diferencia = round(diff_vs_C, 3),
+              IC_95 = sprintf("[%.3f, %.3f]", diff_low, diff_high),
+              p = round(p_none, 4), sig)
+})
+write.csv(contrastes, "contrasts_vs_control_iWUE_d13C_Bernacchi_EN.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(contrastes)
+```
+
+# 4. La figura
+
+```{r paleta}
+C_N  <- "#c0392b"   # rojo = N
+C_P  <- "#2c6fbb"   # azul = P
+C_NP <- "#7f7f7f"   # gris = N+P
+fill_trt <- c("C" = "#ffffff", "N" = C_N, "P" = C_P, "N+P" = C_NP)     # media
+caja_trt <- c("C" = "#d9d9d9", "N" = C_N, "P" = C_P, "N+P" = C_NP)     # boxplot
+dot_trt  <- c("C" = "#7a7a7a", "N" = C_N, "P" = C_P, "N+P" = "#555555") # árboles
+```
+
+Cada tratamiento: **boxplot + árboles a la izquierda** (los datos tal cual) y **media
+marginal del modelo ± IC 95 % a la derecha**. Los símbolos se refieren a la media
+marginal. Con `DESPLAZAMIENTO <- 0` quedan superpuestos.
+
+```{r panel-boxplot}
+panel_box <- function(rej, crudos, limites, etiqueta_y, titulo, subtitulo,
+                      con_eje_y, con_eje_x, interaccion, color_fondo) {
+
+  altura <- limites$yhi - limites$ylo
+  media_control <- rej$emmean[rej$Treatment == "C"]
+
+  # Eje X numérico por dentro (C = 1 ... N+P = 4) para poder separar caja y media
+  crudos$x     <- as.integer(crudos$Treatment) - DESPLAZAMIENTO
+  rej$x_media  <- as.integer(rej$Treatment)    + DESPLAZAMIENTO
+  rej$x_centro <- as.integer(rej$Treatment)
+
+  # Símbolos por encima de lo más alto del tratamiento (IC o árboles)
+  tope <- crudos %>% group_by(Treatment) %>% summarise(y_max_crudo = max(y), .groups = "drop") #la mas simple
+  rej <- left_join(rej, tope, by = "Treatment")
+  rej$y_estrella <- pmin(pmax(rej$upper.CL, rej$y_max_crudo, na.rm = TRUE) + 0.03 * altura,
+                         limites$yhi - 0.06 * altura)
+  pocas <- filter(rej, n_obs < N_MINIMO)
+
+  p <- ggplot() +
+    geom_hline(yintercept = media_control, colour = "grey55",
+               linetype = "dashed", linewidth = 0.35) +
+    geom_boxplot(data = crudos, aes(x = x, y = y, group = Treatment,
+                                    fill = paste0("caja_", Treatment)),
+                 width = ANCHO_CAJA, alpha = ALFA_CAJA, outlier.shape = NA,
+                 colour = "grey25", linewidth = 0.3) +
+    geom_jitter(data = crudos, aes(x = x, y = y, colour = Treatment),
+                width = ANCHO_CAJA * 0.25, height = 0, size = 0.7, alpha = 0.55) +
+    geom_linerange(data = rej, aes(x = x_media, ymin = lower.CL, ymax = upper.CL),
+                   colour = "black", linewidth = GROSOR_IC) +
+    geom_point(data = rej, aes(x = x_media, y = emmean, fill = Treatment),
+               shape = 21, size = TAMANO_MEDIA, colour = "black", stroke = 0.35) +
+    scale_fill_manual(values = c(fill_trt, setNames(caja_trt, paste0("caja_", names(caja_trt))))) +
+    scale_colour_manual(values = dot_trt) +
+    scale_x_continuous(breaks = 1:4, labels = NIVELES, limits = c(0.5, 4.5), expand = c(0, 0)) +
+    coord_cartesian(ylim = c(limites$ylo, limites$yhi)) +
+    labs(title = titulo, subtitle = subtitulo, x = NULL, y = etiqueta_y) +
+    theme_classic(base_size = LETRA) +
+    theme(aspect.ratio     = PROPORCION,
+          plot.title       = element_text(size = LETRA, face = "italic", hjust = 0.5),
+          plot.subtitle    = element_text(size = LETRA - 1, hjust = 0.5, colour = "grey30"),
+          axis.text.x      = if (con_eje_x) element_text(colour = "black", size = LETRA - 1)
+                             else element_blank(),
+          axis.text.y      = if (con_eje_y) element_text(colour = "black") else element_blank(),
+          axis.title.y     = element_text(size = LETRA),
+          legend.position  = "none",
+          panel.background = element_rect(fill = color_fondo, colour = NA))
+
+  # S\u00edmbolos de significaci\u00f3n. `sig` puede ser "***", "**", "*", "\u2022" o "".
+  # - Los asteriscos se escriben como TEXTO (geom_text).
+  # - El marginal (0.05 \u2264 p < 0.10) no se escribe como el car\u00e1cter "\u2022", porque
+  #   seg\u00fan la fuente sale muy peque\u00f1o o como un cuadrado; se dibuja como un
+  #   PUNTO de ggplot (geom_point, shape 16), un poco m\u00e1s arriba que el texto.
+  # Por eso se separan las filas en dos grupos: `ast` (asteriscos) y `marg` (punto).
+  ast  <- filter(rej, sig != "", sig != "\u2022")
+  marg <- filter(rej, sig == "\u2022")
+  if (nrow(ast) > 0)
+    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
+                       vjust = 0, size = 3.2, fontface = "bold")
+  if (nrow(marg) > 0)
+    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
+                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+
+  if (nrow(pocas) > 0)
+    p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
+                                          label = paste0("n=", n_obs)),
+                       size = 2.0, colour = "#c0392b", fontface = "bold")
+
+  if (interaccion)
+    p <- p + annotate("text", x = 0.6, y = limites$yhi, label = "N\u00d7P",
+                      hjust = 0, vjust = 1.2, size = 2.1, colour = "grey30",
+                      fontface = "italic")
+  p
+}
+```
+
+```{r construir-figura}
+# solo_box = TRUE -> solo boxplots (sin medias marginales ni IC), sección 5
+construir_figura <- function(claves = VARIABLES$clave, solo_box = FALSE) {
+  set.seed(7)   # el jitter usa azar; así la figura sale siempre igual
+  paneles <- list()
+  dibujar_panel <- if (solo_box) panel_solo_box else panel_box
+
+  for (i in seq_along(claves)) {
+    de_esta_fila <- Filter(function(r) r$clave == claves[i], resultados)
+
+    # Eje Y común a las 6 especies de la fila (con solo_box, sin los IC)
+    y_valores <- unlist(lapply(de_esta_fila, function(r) r$crudos$y))
+    if (!solo_box)
+      y_valores <- c(y_valores,
+                     unlist(lapply(de_esta_fila, function(r) r$rej$lower.CL)),
+                     unlist(lapply(de_esta_fila, function(r) r$rej$upper.CL)))
+    y_min <- min(y_valores, na.rm = TRUE)
+    y_max <- max(y_valores, na.rm = TRUE)
+    rango <- y_max - y_min
+    limites <- list(ylo = y_min - 0.10 * rango,   # franja para "n="
+                    yhi = y_max + 0.16 * rango,   # aire para símbolos y "N×P"
+                    y_n = y_min - 0.055 * rango)
+
+    for (j in seq_len(nrow(especies))) {
+      sp <- especies$figura[j]
+      r  <- resultados[[paste(claves[i], sp)]]
+      paneles[[length(paneles) + 1]] <- dibujar_panel(
+        rej         = r$rej,
+        crudos      = r$crudos,
+        limites     = limites,
+        etiqueta_y  = if (j == 1) r$etiqueta else NULL,
+        titulo      = if (i == 1) sp else NULL,
+        subtitulo   = if (i == 1) ELEVACION[[sp]] else NULL,
+        con_eje_y   = (j == 1),
+        con_eje_x   = (i == length(claves)),
+        interaccion = identical(r$modelo, "N * P"),
+        color_fondo = alpha(COLORES_ELEV[[ELEVACION[[sp]]]], ALFA_FONDO))
+    }
+  }
+  wrap_plots(paneles, ncol = nrow(especies), nrow = length(claves))
+}
+```
+
+## 4.1 iWUE y δ13C juntas
+
+```{r fig-ambas, fig.width = 180/25.4, fig.height = 2*68/25.4}
+fig_ambas <- construir_figura()
+ggsave("fig_iWUE_d13C_emmeans_boxplot_Bernacchi_EN.png", fig_ambas,
+       width = ANCHO_MM, height = ALTO_FILA_MM * 2, units = "mm", dpi = 300)
+fig_ambas
+```
+
+## 4.2 Solo iWUE
+
+```{r fig-iWUE, fig.width = 180/25.4, fig.height = 68/25.4}
+fig_iWUE <- construir_figura("iWUE")
+ggsave("fig_iWUE_emmeans_boxplot_Bernacchi_EN.png", fig_iWUE,
+       width = ANCHO_MM, height = ALTO_FILA_MM, units = "mm", dpi = 300)
+fig_iWUE
+```
+
+## 4.3 Solo δ13C
+
+```{r fig-d13C, fig.width = 180/25.4, fig.height = 68/25.4}
+fig_d13C <- construir_figura("d13C")
+ggsave("fig_d13C_emmeans_boxplot_Bernacchi_EN.png", fig_d13C,
+       width = ANCHO_MM, height = ALTO_FILA_MM, units = "mm", dpi = 300)
+fig_d13C
+```
+
+**Pie de figura sugerido (inglés):** *Estimated marginal means (± 95% CI; filled
+points, right) of the mixed model selected in Table X, and distribution of individual
+trees (boxplots and pale points, left) per treatment. Dashed line: control marginal
+mean. Symbols: contrast against the control, uncorrected p-values (N and P correspond
+to the model coefficients in Table X; N+P = N + P (+ N×P))
+(• p < 0.1, \* p < 0.05, \*\* p < 0.01, \*\*\* p < 0.001). Red n: cells with fewer
+than 3 trees. N×P: the selected model retained the interaction. Background colour:
+elevation.*
+
+# 5. Solo boxplots (con los asteriscos de las emmeans)
+
+Misma figura, pero **sin la media marginal ni su IC**: solo boxplot + árboles, centrados
+en cada tratamiento. Los **símbolos siguen siendo los de las emmeans** (contraste de la
+media marginal de cada tratamiento contra el control, tabla de la sección 3.2), es decir,
+exactamente los mismos que en la figura de la sección 4. La línea discontinua pasa a ser
+la **mediana del control** (la referencia que se ve en el boxplot), no la media marginal.
+
+```{r panel-solo-box}
+ANCHO_CAJA_SOLO <- 0.60   # sin la media al lado, la caja puede ser algo más ancha
+
+panel_solo_box <- function(rej, crudos, limites, etiqueta_y, titulo, subtitulo,
+                           con_eje_y, con_eje_x, interaccion, color_fondo) {
+
+  altura <- limites$yhi - limites$ylo
+  mediana_control <- median(crudos$y[crudos$Treatment == "C"])
+
+  crudos$x     <- as.integer(crudos$Treatment)   # caja centrada (sin desplazamiento)
+  rej$x_centro <- as.integer(rej$Treatment)
+
+  # Símbolos por encima del árbol más alto de cada tratamiento
+  tope <- crudos %>% group_by(Treatment) %>%
+    summarise(y_max_crudo = max(y), .groups = "drop")
+  rej <- left_join(rej, tope, by = "Treatment")
+  rej$y_estrella <- pmin(rej$y_max_crudo + 0.03 * altura, limites$yhi - 0.06 * altura)
+  pocas <- filter(rej, n_obs < N_MINIMO)
+
+  p <- ggplot() +
+    geom_hline(yintercept = mediana_control, colour = "grey55",
+               linetype = "dashed", linewidth = 0.35) +
+    geom_boxplot(data = crudos, aes(x = x, y = y, group = Treatment, fill = Treatment),
+                 width = ANCHO_CAJA_SOLO, alpha = ALFA_CAJA, outlier.shape = NA,
+                 colour = "grey25", linewidth = 0.3) +
+    geom_jitter(data = crudos, aes(x = x, y = y, colour = Treatment),
+                width = ANCHO_CAJA_SOLO * 0.25, height = 0, size = 0.7, alpha = 0.55) +
+    scale_fill_manual(values = caja_trt) +
+    scale_colour_manual(values = dot_trt) +
+    scale_x_continuous(breaks = 1:4, labels = NIVELES, limits = c(0.5, 4.5), expand = c(0, 0)) +
+    coord_cartesian(ylim = c(limites$ylo, limites$yhi)) +
+    labs(title = titulo, subtitle = subtitulo, x = NULL, y = etiqueta_y) +
+    theme_classic(base_size = LETRA) +
+    theme(aspect.ratio     = PROPORCION,
+          plot.title       = element_text(size = LETRA, face = "italic", hjust = 0.5),
+          plot.subtitle    = element_text(size = LETRA - 1, hjust = 0.5, colour = "grey30"),
+          axis.text.x      = if (con_eje_x) element_text(colour = "black", size = LETRA - 1)
+                             else element_blank(),
+          axis.text.y      = if (con_eje_y) element_text(colour = "black") else element_blank(),
+          axis.title.y     = element_text(size = LETRA),
+          legend.position  = "none",
+          panel.background = element_rect(fill = color_fondo, colour = NA))
+
+  # Símbolos de las emmeans: asteriscos como texto, marginal (•) como punto
+  ast  <- filter(rej, sig != "", sig != "•")
+  marg <- filter(rej, sig == "•")
+  if (nrow(ast) > 0)
+    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
+                       vjust = 0, size = 3.2, fontface = "bold")
+  if (nrow(marg) > 0)
+    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
+                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+
+  if (nrow(pocas) > 0)
+    p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
+                                          label = paste0("n=", n_obs)),
+                       size = 2.0, colour = "#c0392b", fontface = "bold")
+
+  if (interaccion)
+    p <- p + annotate("text", x = 0.6, y = limites$yhi, label = "N×P",
+                      hjust = 0, vjust = 1.2, size = 2.1, colour = "grey30",
+                      fontface = "italic")
+  p
+}
+```
+
+## 5.1 iWUE y δ13C juntas (solo boxplot)
+
+```{r fig-solo-box, fig.width = 180/25.4, fig.height = 2*68/25.4}
+fig_solo_box <- construir_figura(solo_box = TRUE)
+ggsave("fig_iWUE_d13C_boxplot_only_Bernacchi_EN.png", fig_solo_box,
+       width = ANCHO_MM, height = ALTO_FILA_MM * 2, units = "mm", dpi = 300)
+fig_solo_box
+```
+
+**Pie de figura sugerido (inglés):** *Distribution of individual trees per treatment
+(boxplots: median, interquartile range and whiskers to 1.5 × IQR; pale points:
+individual trees). Dashed line: control median. Symbols: contrast of each treatment's
+estimated marginal mean against the control, from the mixed model selected in Table X,
+uncorrected p-values (N and P correspond to the model coefficients in Table X;
+N+P = N + P (+ N×P)) (• p < 0.1, \* p < 0.05, \*\* p < 0.01, \*\*\* p < 0.001).
+Red n: cells with fewer than 3 trees. N×P: the selected model retained the
+interaction. Background shade: elevation (light to dark: 1000, 2000 and 3000 m).*
+
+# Archivos que genera
+
+- `fig_iWUE_d13C_emmeans_boxplot_Bernacchi_EN.png` — las dos filas juntas.
+- `fig_iWUE_emmeans_boxplot_…` y `fig_d13C_emmeans_boxplot_…` — cada una por separado.
+- `fig_iWUE_d13C_boxplot_only_Bernacchi_EN.png` — solo boxplots, con los símbolos de las emmeans.
+- `contrasts_vs_control_iWUE_d13C_Bernacchi_EN.csv` — los contrastes dibujados y su origen.
+- Este HTML, al pulsar **Knit**.
+
+```{r session}
+sessionInfo()
+```
