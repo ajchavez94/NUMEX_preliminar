@@ -801,16 +801,16 @@ cambio_pct %>%
 COLUMNAS_LOG <- c("logNmass", "logPmass", "logNP")
 
 # Título de cada panel (izquierda → derecha), según el nombre de la columna
-TITULOS <- c(logNmass = "Leaf LCN (mass-based)",
-             logPmass = "Leaf LCP (mass-based)",
-             logNP    = "Leaf N:P ratio")
+TITULOS <- c(logNmass = "LNC (mass-based)",
+             logPmass = "LPC (mass-based)",
+             logNP    = "N:P ratio")
 
 # Elevación de cada especie (para el sombreado): se define en el chunk `especies`,
 # así sigue el nombre elegido en NOMBRES
 
-COLORES_ELEV <- c("1000 m" = "#FFD43B",   # amarillo
-                  "2000 m" = "#9BD18B",   # verde claro
-                  "3000 m" = "#1B5E20")   # verde oscuro
+COLORES_ELEV <- c("1000 m" = "#FFE2A8",   # amarillo
+                  "2000 m" = "#C7E6A3",   # verde claro
+                  "3000 m" = "#7FBF7B")   # verde oscuro
 ALFA_SOMBRA  <- 0.25    # transparencia del sombreado (0 a 1)
 
 TAMANO_LETRA <- 10      # puntos, a tamaño real de impresión

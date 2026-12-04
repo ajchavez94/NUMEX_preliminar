@@ -159,7 +159,8 @@ treatment_labels  = {'C': 'Control', 'N': 'N', 'P': 'P', 'NP': 'N + P'}
 
 # Relleno = elevación.  >>> EDITAR <<< '#7FBF7' tenía 5 dígitos (no es válido);
 #                       he usado '#7FBF7F'. Corrígelo si era otro.
-elevation_colors = {1000: '#FFE2A8', 2000: '#C7E6A3', 3000: '#7FBF7B'}
+#elevation_colors = {1000: '#FFE2A8', 2000: '#C7E6A3', 3000: '#7FBF7B'} #colores verdes
+elevation_colors = {1000: '#F7F7F7', 2000: '#DADADA', 3000: "#707070"}
 
 COLOR_BORDE  = 'black'
 GROSOR_BORDE = 0.5

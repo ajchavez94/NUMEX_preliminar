@@ -204,7 +204,7 @@ term_colors <- c("N" = C_N, "P" = C_P, "N:P" = C_NP, "N×P" = C_NP)
 
 sig_stars <- function(p) {
   dplyr::case_when(is.na(p) ~ "", p < 0.001 ~ "***", p < 0.01 ~ "**",
-                   p < 0.05 ~ "*", p < 0.10 ~ "†", TRUE ~ "")
+                   p < 0.05 ~ "*", p < 0.10 ~ ".", TRUE ~ "")
 }
 ```
 
