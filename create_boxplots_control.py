@@ -2,61 +2,44 @@ def create_boxplots_control(var, data):
     import matplotlib.pyplot as plt
     import seaborn as sns
     import pandas as pd
-    from matplotlib.patches import Rectangle
 
     # -----------------------------
     # Data preparation
     # -----------------------------
-    #if var == "Narea":
-    #       print("Cleaning outliers of Narea")
-    #       data = data[data["Narea"] <= 0.5] #only maintain values lower than 0.5
-    
-    #elif var == "[N]":
-    #       print("Cleaning outliers of Narea")
-    #       data = data[data["[N]"] <= 0.025] #only maintain values lower than 0.025
-    
+    data = data.copy()
+    # Normaliza los nombres: quita espacios dobles y espacios al inicio/final.
+    # Asi "Clarisia  racemosa" y "Clarisia racemosa" se tratan igual.
+    data["name"] = data["name"].astype(str).str.split().str.join(" ")
+    data["Sub"] = data["Sub"].astype(str).str.strip()
 
     df_long = pd.melt(
         data,
-        id_vars=["name", "Sub"],
+        id_vars=["name", "Sub", "elevation_m"],
         value_vars=[var],
         var_name="variable",
         value_name="valor"
     )
 
-    orden = ["C", "N", "P","NP"]
+    orden = ["C", "N", "P", "NP"]
     df_long["Sub"] = pd.Categorical(df_long["Sub"], categories=orden, ordered=True)
 
-    altitud_map = {
-        "Weinmania  loxensis": "3000",
-        "Hedyosmun  purpurascens": "3000",
-        "Myrcia sp nov": "2000",
-        "Alchornea lojaensis": "2000",
-        "Pouteria torta": "1000",
-        "Clarisia  racemosa": "1000"
-    }
-    df_long["altitud"] = df_long["name"].map(altitud_map)
-
     # -----------------------------
-    # FIXED ORDER OF 6 PANELS
+    # FIXED ORDER OF 6 PANELS (nombres con UN solo espacio)
     # -----------------------------
     final_order = [
-        "Pouteria torta",       # 1000
-        "Clarisia  racemosa",   # 1000
-        "Myrcia sp nov",        # 2000
-        "Alchornea lojaensis",  # 2000
-        "Hedyosmun  purpurascens",  # 3000
-        "Weinmania  loxensis"   # 3000
+        "Pouteria torta",          # 1000
+        "Clarisia racemosa",       # 1000
+        "Myrcia sp nov",           # 2000
+        "Alchornea lojaensis",     # 2000
+        "Hedyosmun purpurascens",  # 3000
+        "Weinmania loxensis"       # 3000
     ]
 
-    final_order_23 = [
-        "Pouteria torta",       # 1000
-        "Myrcia sp nov",        # 2000
-        "Hedyosmun  purpurascens",  # 3000
-        "Clarisia  racemosa",   # 1000
-        "Alchornea lojaensis",  # 2000
-        "Weinmania  loxensis",   # 3000
-    ]
+    # Aviso si alguna especie no aparece en los datos
+    faltan = set(final_order) - set(df_long["name"].unique())
+    if faltan:
+        print(f"Aviso: estas especies no estan en los datos: {faltan}")
+        print(f"Nombres en los datos: {sorted(df_long['name'].unique())}")
 
     df_long["name"] = pd.Categorical(df_long["name"], categories=final_order, ordered=True)
 
@@ -73,9 +56,10 @@ def create_boxplots_control(var, data):
     sns.set(style="whitegrid")
 
     # -----------------------------
-    # CREATE EXACTLY 6 AXES (2 × 3)
+    # 6 AXES (1 x 6)
     # -----------------------------
-    fig, axes = plt.subplots(1, 6, figsize=(10, 4.5), sharey=True,sharex=True, gridspec_kw={'wspace': 0.025,'hspace':0.05})
+    fig, axes = plt.subplots(1, 6, figsize=(10, 4.5), sharey=True, sharex=True,
+                             gridspec_kw={'wspace': 0.025, 'hspace': 0.05})
     axes = axes.flatten()
 
     # -----------------------------
@@ -85,36 +69,37 @@ def create_boxplots_control(var, data):
         ax = axes[i]
         subdf = df_long[df_long["name"] == sp]
 
-        #sns.violinplot(data=subdf, x="Sub", y="valor", inner_kws=dict(box_width=6, whis_width=1, color="0.5"),fill=False,ax=ax)
+        # Si no hay datos para esta especie, deja el panel vacio en vez de fallar
+        if subdf.empty or subdf["valor"].dropna().empty:
+            ax.set_title(f"$\\it{{{sp.replace(' ', '.')}}}$", fontsize=10, loc="left")
+            ax.text(0.5, 0.5, "sin datos", transform=ax.transAxes,
+                    ha="center", va="center", fontsize=9, color="gray")
+            ax.set_xlabel("")
+            continue
 
         sns.boxplot(
             data=subdf,
-           x="Sub", y="valor",
-           #palette=palette_Sub,
-            color=".9", 
+            x="Sub", y="valor",
+            color=".9",
             linecolor="black", linewidth=.85,
             showmeans=True,
-          meanprops={"marker": "s",
-                      "markerfacecolor": "black",
-                       "markeredgecolor":"black",
-                      "markersize": "4"},
-           width = 0.65,
-           fliersize=0,
-           ax=ax
+            meanprops={"marker": "s",
+                       "markerfacecolor": "black",
+                       "markeredgecolor": "black",
+                       "markersize": "4"},
+            width=0.65,
+            fliersize=0,
+            ax=ax
         )
 
         sns.swarmplot(
             data=subdf,
             x="Sub", y="valor",
-            palette=palette_Sub,
-            #color="#474646",
-            linewidth=1,edgecolor='gray',
-            dodge=False,
+            hue="Sub", palette=palette_Sub, legend=False,
+            linewidth=1, edgecolor="gray",
             size=5,
             ax=ax,
-
         )
-
 
         # Mean control
         control_mean = subdf[subdf["Sub"] == "C"]["valor"].mean()
@@ -122,34 +107,23 @@ def create_boxplots_control(var, data):
             ax.axhline(control_mean, linestyle="--", color="black", linewidth=1)
 
         # Italic species name
-        formatted_name = sp.replace(' ', '.') # e.g.
-        ax.set_title(f"$\\it{{{formatted_name}}}$", fontsize=10, loc= "left")
+        formatted_name = sp.replace(' ', '.')
+        ax.set_title(f"$\\it{{{formatted_name}}}$", fontsize=10, loc="left")
 
-        # Elevation box
-        elev = subdf["altitud"].iloc[0]
+        # Elevation box (sale de la columna elevation_m de tus datos)
+        elev = subdf["elevation_m"].dropna().iloc[0]
         ax.text(
-            0.95, 1.25, f"{elev} m",
+            0.95, 1.25, f"{int(elev)} m",
             transform=ax.transAxes,
             ha="right", va="top",
             fontsize=10,
             bbox=dict(facecolor="white", edgecolor="black"),
-            clip_on=False                    # IMPORTANT: allow drawing outside axes
+            clip_on=False
         )
-        #if name = Pouteria then 
-        # sig. 
-        # ax.text(
-        #0.4, 0.955,  # x=0.5 centers horizontally, y>1 is above the axes
-        #"35%\n***",      # your text (e.g., % from model)
-        #transform=ax.transAxes,
-        #ha="center",  # center text above the axis
-        #va="bottom",  # align the bottom of text to this y
-        #fontsize=10,
-        #clip_on=False  # ensures text appears outside the axis
-        # )
 
         ax.set_xlabel("")
 
-
+    # -----------------------------
     # LABELS
     # -----------------------------
     fig.supxlabel("Treatment", fontsize=13)
@@ -157,5 +131,3 @@ def create_boxplots_control(var, data):
 
     fig.tight_layout()
     return fig
-
-
