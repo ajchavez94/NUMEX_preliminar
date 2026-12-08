@@ -159,7 +159,7 @@ VARIABLES <- data.frame(clave   = clave_de(nombres_csv),
                         columna = vapply(nombres_csv, buscar_columna, character(1)),
                         stringsAsFactors = FALSE, row.names = NULL)
 stopifnot(!anyNA(VARIABLES$clave), !anyDuplicated(VARIABLES$clave))
-VARIABLES <- VARIABLES[order(match(VARIABLES$clave, c("iWUE", "d13C"))), ]  # iWUE arriba
+VARIABLES <- VARIABLES[order(match(VARIABLES$clave, c("d13C","iWUE", ))), ]  # iWUE abajo por ahora
 VARIABLES$etiqueta <- unname(ETIQUETAS[VARIABLES$clave])
 VARIABLES   # comprueba: deben ser iWUE_Bernacchi y δ13C (‰ v.s.V-PDB)
 
