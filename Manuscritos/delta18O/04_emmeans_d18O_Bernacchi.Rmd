@@ -1,0 +1,647 @@
+---
+title: "Medias marginales estimadas (emmeans) de δ18O, con boxplots — Bernacchi (NUMEX N×P)"
+author: "Andrea Chávez"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Qué hace este cuaderno
+
+Lo mismo que `03_emmeans_iWUE_d13C_Bernacchi.Rmd`, pero para **δ18O**. Hay una diferencia
+importante: para δ18O **no existe** (todavía) el CSV de selección de modelos ni la tabla de
+coeficientes del cuaderno de modelos, así que **la selección se hace aquí**:
+
+```
+ data_for_R_Bernacchi.xlsx ──► por especie: N * P  vs  N + P  (ML, test de razón de verosimilitud)
+                                    │
+                                    ├─ p(LRT) < ALFA_LRT  → se queda N * P
+                                    └─ si no              → N + P
+                                    ▼
+                    modelo final (REML) ──► coeficientes + medias marginales + contrastes ──► figuras
+```
+
+Si más adelante corres δ18O en el cuaderno de modelos, puedes poner
+`ARCHIVO_SELECCION` (sección 1) y este cuaderno usará esa selección en lugar de la suya.
+
+Símbolos: `***` p < 0.001, `**` p < 0.01, `*` p < 0.05, `•` (punto) 0.05 ≤ p < 0.10.
+Contrastes contra el control. Qué p usan los símbolos se elige con `P_AJUSTE` (sección 1);
+las tablas enseñan siempre las tres versiones (sin ajustar, Dunnett y BH).
+
+**Sobre la corrección de p.** En cada especie se hacen 3 contrastes contra el mismo control
+(N, P y N+P vs C). Eso es exactamente el diseño de **Dunnett** ("muchos tratamientos contra
+un control"), que es la corrección recomendada aquí: controla el error de tipo I dentro de
+cada especie y es menos conservadora que Bonferroni o Holm porque usa la correlación entre
+contrastes (todos comparten el control). Como comprobación más estricta, la tabla incluye
+también **Benjamini–Hochberg (FDR)** sobre los 18 contrastes de la variable (6 especies × 3).
+
+| Columna | Familia corregida | Para qué |
+|---|---|---|
+| `p_none` | ninguna | coherente con la tabla de coeficientes y con las figuras de iWUE/δ13C |
+| `p_dunnett` | 3 contrastes de cada especie | **recomendada** para figura y texto |
+| `p_BH` | 18 contrastes de la variable | sensibilidad: ¿sobrevive algo a todo el conjunto? |
+
+```{r librerias}
+library(readxl)
+library(dplyr)
+library(purrr)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(ggplot2)
+library(patchwork)
+```
+
+# 1. Opciones
+
+```{r carpeta}
+CARPETA <- "C:/Users/Andrea/Downloads/NUMEX_preliminar/NUMEX_Bernacci/EEMEANS"
+if (dir.exists(CARPETA)) {
+  knitr::opts_knit$set(root.dir = CARPETA)   # para el botón Knit
+  if (interactive()) setwd(CARPETA)           # para cuando ejecutas los chunks a mano
+}
+```
+
+```{r opciones}
+ARCHIVO <- "data_for_R_Bernacchi.xlsx"
+HOJA    <- "data"
+
+# Columna de δ18O: se busca por el texto "18O" para no tener que teclear δ ni ‰
+# (en el Excel se llama "δ18O in ‰ vs DeltaSMOW").
+PATRON_COLUMNA <- "18O"
+ETIQUETA_Y     <- "\u03b4\u00b9\u2078O (\u2030)"
+
+# Selección de modelo
+ALFA_LRT          <- 0.05   # p del LRT por debajo del cual se mantiene la interacción N×P
+ARCHIVO_SELECCION <- NULL   # p. ej. "model_selection_physio_d18O_Bernacchi_EN.csv" si existe
+
+# p que deciden los símbolos de la figura:
+#   "dunnett" = Dunnett dentro de cada especie (recomendado)
+#   "none"    = sin ajustar (como en las figuras actuales de iWUE y δ13C)
+#   "BH"      = Benjamini–Hochberg sobre los 18 contrastes
+# Si cambias esto, usa el mismo criterio en el cuaderno de iWUE/δ13C para que las
+# figuras sean comparables.
+P_AJUSTE <- "dunnett"
+
+NOMBRES  <- "name_2"   # "name_1" = Clarisia r. ; "name_2" = C. racemosa
+N_MINIMO <- 3          # celdas con menos árboles -> "n=" en rojo
+
+# ---- Dibujo (igual que en iWUE / δ13C) ---------------------------------------
+DESPLAZAMIENTO  <- 0.05
+ANCHO_CAJA      <- 0.50
+ANCHO_CAJA_SOLO <- 0.60
+ALFA_CAJA       <- 0.45
+TAMANO_MEDIA    <- 2.2
+GROSOR_IC       <- 0.6
+TAMANO_PUNTO_MARGINAL <- 1.1
+
+# Fondo por elevación (escala de grises: más oscuro = más alto)
+COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B0")
+ALFA_FONDO   <- 0.5
+
+LETRA        <- 9
+ANCHO_MM     <- 180
+ALTO_FILA_MM <- 68
+PROPORCION   <- 1.8
+
+emm_options(lmer.df = "satterthwaite")
+```
+
+# 2. Datos
+
+```{r datos}
+data <- read_excel(ARCHIVO, sheet = HOJA) %>% mutate(Block = factor(Bloque))
+
+COLUMNA <- grep(PATRON_COLUMNA, names(data), value = TRUE)
+if (length(COLUMNA) != 1)
+  stop("Busco una sola columna con '", PATRON_COLUMNA, "' y encuentro ", length(COLUMNA),
+       ": ", paste(COLUMNA, collapse = " / "), call. = FALSE)
+COLUMNA
+
+stopifnot(all(data$N %in% c(0, 1)), all(data$P %in% c(0, 1)))
+```
+
+```{r especies}
+especies <- data.frame(
+  nombre_datos = c("Pouteria torta", "Clarisia racemosa", "Alchornea lojaensis",
+                   "Myrcia sp nov", "Hedyosmum purpurascens", "Weinmannia loxensis"),
+  name_1       = c("Pouteria t.", "Clarisia r.", "Alchornea l.",
+                   "Myrcia sp. nov.", "Hedyosmum p.", "Weinmannia l."),
+  name_2       = c("P. torta", "C. racemosa", "A. lojaensis",
+                   "Myrcia sp. nov.", "H. purpurascens", "W. loxensis"),
+  elevacion    = c("1000 m", "1000 m", "2000 m", "2000 m", "3000 m", "3000 m"),
+  stringsAsFactors = FALSE
+)
+especies$figura <- especies[[NOMBRES]]
+ELEVACION <- setNames(especies$elevacion, especies$figura)
+
+NIVELES <- c("C", "N", "P", "N+P")
+tratamiento <- function(N, P) factor(
+  ifelse(N == 0 & P == 0, "C", ifelse(N == 1 & P == 0, "N",
+  ifelse(N == 0 & P == 1, "P", "N+P"))), levels = NIVELES)
+
+species_data <- setNames(
+  lapply(especies$nombre_datos, function(sp)
+    data %>% filter(species_label == sp, !is.na(.data[[COLUMNA]])) %>%
+      mutate(Treatment = tratamiento(N, P))),
+  especies$figura)
+stopifnot(all(sapply(species_data, nrow) > 0))
+```
+
+## 2.1 Descriptivos (los datos tal cual)
+
+```{r descriptivos}
+descriptivos <- map_dfr(names(species_data), function(sp) {
+  species_data[[sp]] %>% group_by(Treatment) %>%
+    summarise(n = n(), media = mean(.data[[COLUMNA]]), sd = sd(.data[[COLUMNA]]),
+              mediana = median(.data[[COLUMNA]]), .groups = "drop") %>%
+    mutate(especie = sp, elevacion = ELEVACION[[sp]], .before = 1)
+})
+knitr::kable(descriptivos, digits = 2)
+```
+
+# 3. Selección y ajuste del modelo
+
+```{r funciones}
+ajustar <- function(d, rhs, reml = TRUE, columna = COLUMNA) {
+  f <- as.formula(paste0("`", columna, "` ~ ", rhs, " + (1 | Block)"))
+  suppressMessages(suppressWarnings(
+    lmer(f, data = d, REML = reml,
+         control = lmerControl(check.conv.singular = "ignore"))))
+}
+
+estrellas <- function(p) {
+  case_when(is.na(p) ~ "", p < 0.001 ~ "***", p < 0.01 ~ "**",
+            p < 0.05 ~ "*", p < 0.10 ~ "\u2022", TRUE ~ "")
+}
+
+medias_y_contrastes <- function(m) {
+  emm <- emmeans(m, ~ N * P, at = list(N = c(0, 1), P = c(0, 1)))
+  rej <- as.data.frame(emm)
+  fila  <- function(n, p) which(rej$N == n & rej$P == p)
+  pesos <- function(n, p) { v <- rep(0, nrow(rej)); v[fila(n, p)] <- 1; v[fila(0, 0)] <- -1; v }
+  metodo <- list("N" = pesos(1, 0), "P" = pesos(0, 1), "N+P" = pesos(1, 1))
+  ct <- as.data.frame(summary(contrast(emm, method = metodo, adjust = "none"),
+                              infer = c(TRUE, TRUE)))
+  # Dunnett: "dunnettx" es la aproximación determinista de emmeans (no usa azar)
+  ct_d <- as.data.frame(contrast(emm, method = metodo, adjust = "dunnettx"))
+  rej$Treatment <- tratamiento(rej$N, rej$P)
+  left_join(rej,
+            transmute(ct, Treatment = factor(as.character(contrast), levels = NIVELES),
+                      diff_vs_C = estimate, diff_low = lower.CL, diff_high = upper.CL,
+                      p_none = p.value, p_dunnett = ct_d$p.value),
+            by = "Treatment")
+}
+
+# Elige N + P o N * P por LRT (ML) y devuelve el modelo final (REML)
+seleccionar <- function(d, columna = COLUMNA) {
+  m_int <- ajustar(d, "N * P", reml = FALSE, columna = columna)
+  m_add <- ajustar(d, "N + P", reml = FALSE, columna = columna)
+  p_lrt <- anova(m_add, m_int)$`Pr(>Chisq)`[2]
+  list(p_lrt = p_lrt, aic_add = AIC(m_add), aic_int = AIC(m_int),
+       modelo = if (!is.na(p_lrt) && p_lrt < ALFA_LRT) "N * P" else "N + P")
+}
+
+# Añade p_BH (sobre todas las especies de una variable) y el símbolo según P_AJUSTE
+poner_simbolos <- function(res) {
+  todos <- map_dfr(res, ~ transmute(.x$rej, especie = .x$especie, Treatment, p_none))
+  todos <- filter(todos, Treatment != "C")
+  todos$p_BH <- p.adjust(todos$p_none, method = "BH")
+  map(res, function(r) {
+    r$rej <- r$rej %>%
+      left_join(filter(todos, especie == r$especie) %>% select(Treatment, p_BH),
+                by = "Treatment") %>%
+      mutate(p_fig = switch(P_AJUSTE, none = p_none, dunnett = p_dunnett, BH = p_BH,
+                            stop("P_AJUSTE debe ser 'none', 'dunnett' o 'BH'")),
+             sig = estrellas(p_fig))
+    r
+  })
+}
+```
+
+```{r seleccion}
+seleccion_externa <- if (!is.null(ARCHIVO_SELECCION))
+  read.csv(ARCHIVO_SELECCION, check.names = FALSE, encoding = "UTF-8") else NULL
+
+seleccion <- map_dfr(seq_len(nrow(especies)), function(k) {
+  d <- species_data[[especies$figura[k]]]
+  s <- seleccionar(d)
+  modelo <- s$modelo
+  if (!is.null(seleccion_externa))
+    modelo <- seleccion_externa$selected_model[seleccion_externa$species == especies$name_1[k]]
+  data.frame(especie = especies$figura[k], elevacion = especies$elevacion[k],
+             n = nrow(d), AIC_aditivo = s$aic_add, AIC_interaccion = s$aic_int,
+             LRT_p = s$p_lrt, modelo = modelo)
+})
+knitr::kable(seleccion, digits = 3)
+```
+
+```{r ajustar-todo}
+resultados <- list()
+for (k in seq_len(nrow(especies))) {
+  sp <- especies$figura[k]
+  d  <- species_data[[sp]]
+  modelo <- seleccion$modelo[seleccion$especie == sp]
+  m  <- ajustar(d, modelo)
+  crudos <- transmute(d, y = .data[[COLUMNA]], Treatment)
+  rej <- medias_y_contrastes(m) %>%
+    left_join(count(crudos, Treatment, name = "n_obs"), by = "Treatment")
+  resultados[[sp]] <- list(especie = sp, modelo = modelo, m = m, n = nrow(d),
+                           rej = rej, crudos = crudos)
+}
+resultados <- poner_simbolos(resultados)
+
+# Varianza de bloque = 0 (ajuste singular): el modelo equivale a un lm sin bloque.
+# No es un error, pero conviene saberlo al describir el modelo.
+data.frame(especie = names(resultados),
+           var_bloque = sapply(resultados, function(r) as.data.frame(VarCorr(r$m))$vcov[1]),
+           singular   = sapply(resultados, function(r) isSingular(r$m)), row.names = NULL)
+```
+
+## 3.1 Coeficientes (formato de tu tabla)
+
+```{r coeficientes}
+formato <- function(est, se, p)
+  sprintf("%.2f%s (SE = %.2f, p = %s)", est, gsub("\u2022", "", estrellas(p)), se,
+          ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))
+
+tabla_coef <- map_dfr(resultados, function(r) {
+  co <- as.data.frame(summary(r$m)$coefficients)
+  data.frame(Term = c(rownames(co), "n (obs.)"),
+             valor = c(formato(co$Estimate, co$`Std. Error`, co$`Pr(>|t|)`), r$n),
+             columna = paste("d18O", ELEVACION[[r$especie]], r$especie, sep = " | "))
+}) %>% tidyr::pivot_wider(names_from = columna, values_from = valor)
+
+write.csv(tabla_coef, "models_d18O_Bernacchi_EN.csv", row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(tabla_coef)
+```
+
+## 3.2 Contrastes contra el control
+
+`sig` corresponde a la columna elegida en `P_AJUSTE` (`r P_AJUSTE`). Los IC 95 % no
+están ajustados.
+
+```{r tabla-contrastes}
+contrastes <- map_dfr(resultados, function(r) {
+  r$rej %>% filter(Treatment != "C") %>%
+    transmute(especie = r$especie, elevacion = ELEVACION[[r$especie]], modelo = r$modelo,
+              contraste = as.character(Treatment), n_obs,
+              diferencia = round(diff_vs_C, 3),
+              IC_95 = sprintf("[%.3f, %.3f]", diff_low, diff_high),
+              p_none = round(p_none, 4), p_dunnett = round(p_dunnett, 4),
+              p_BH = round(p_BH, 4), p_fig, sig)
+})
+write.csv(select(contrastes, -p_fig), "contrasts_vs_control_d18O_Bernacchi_EN.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(select(contrastes, -p_fig))
+```
+
+# 4. Figuras
+
+```{r paleta}
+C_N  <- "#c0392b"; C_P <- "#2c6fbb"; C_NP <- "#7f7f7f"
+fill_trt <- c("C" = "#ffffff", "N" = C_N, "P" = C_P, "N+P" = C_NP)
+caja_trt <- c("C" = "#d9d9d9", "N" = C_N, "P" = C_P, "N+P" = C_NP)
+dot_trt  <- c("C" = "#7a7a7a", "N" = C_N, "P" = C_P, "N+P" = "#555555")
+```
+
+```{r paneles}
+tema_panel <- function(con_eje_y, color_fondo)
+  theme_classic(base_size = LETRA) +
+  theme(aspect.ratio     = PROPORCION,
+        plot.title       = element_text(size = LETRA, face = "italic", hjust = 0.5),
+        plot.subtitle    = element_text(size = LETRA - 1, hjust = 0.5, colour = "grey30"),
+        axis.text.x      = element_text(colour = "black", size = LETRA - 1),
+        axis.text.y      = if (con_eje_y) element_text(colour = "black") else element_blank(),
+        axis.title.y     = element_text(size = LETRA),
+        legend.position  = "none",
+        panel.background = element_rect(fill = color_fondo, colour = NA))
+
+simbolos <- function(p, rej, limites, altura, interaccion) {
+  ast  <- filter(rej, sig != "", sig != "\u2022")
+  marg <- filter(rej, sig == "\u2022")
+  pocas <- filter(rej, n_obs < N_MINIMO)
+  if (nrow(ast) > 0)
+    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
+                       vjust = 0, size = 3.2, fontface = "bold")
+  if (nrow(marg) > 0)
+    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
+                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+  if (nrow(pocas) > 0)
+    p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
+                                          label = paste0("n=", n_obs)),
+                       size = 2.0, colour = "#c0392b", fontface = "bold")
+  if (interaccion)
+    p <- p + annotate("text", x = 0.6, y = limites$yhi, label = "N\u00d7P",
+                      hjust = 0, vjust = 1.2, size = 2.1, colour = "grey30", fontface = "italic")
+  p
+}
+
+# solo_box = FALSE: boxplot (izq.) + media marginal ± IC (der.); línea = media marginal control
+# solo_box = TRUE : solo boxplot;                                 línea = mediana del control
+panel <- function(r, limites, con_eje_y, solo_box) {
+  rej <- r$rej; crudos <- r$crudos; sp <- r$especie
+  altura <- limites$yhi - limites$ylo
+  desp   <- if (solo_box) 0 else DESPLAZAMIENTO
+  ancho  <- if (solo_box) ANCHO_CAJA_SOLO else ANCHO_CAJA
+  crudos$x     <- as.integer(crudos$Treatment) - desp
+  rej$x_media  <- as.integer(rej$Treatment) + desp
+  rej$x_centro <- as.integer(rej$Treatment)
+
+  tope <- crudos %>% group_by(Treatment) %>% summarise(y_max_crudo = max(y), .groups = "drop")
+  rej  <- left_join(rej, tope, by = "Treatment")
+  arriba <- if (solo_box) rej$y_max_crudo else pmax(rej$upper.CL, rej$y_max_crudo, na.rm = TRUE)
+  rej$y_estrella <- pmin(arriba + 0.03 * altura, limites$yhi - 0.06 * altura)
+
+  referencia <- if (solo_box) median(crudos$y[crudos$Treatment == "C"])
+                else rej$emmean[rej$Treatment == "C"]
+
+  p <- ggplot() +
+    geom_hline(yintercept = referencia, colour = "grey55", linetype = "dashed", linewidth = 0.35) +
+    geom_boxplot(data = crudos, aes(x = x, y = y, group = Treatment,
+                                    fill = paste0("caja_", Treatment)),
+                 width = ancho, alpha = ALFA_CAJA, outlier.shape = NA,
+                 colour = "grey25", linewidth = 0.3) +
+    geom_jitter(data = crudos, aes(x = x, y = y, colour = Treatment),
+                width = ancho * 0.25, height = 0, size = 0.7, alpha = 0.55)
+  if (!solo_box)
+    p <- p +
+      geom_linerange(data = rej, aes(x = x_media, ymin = lower.CL, ymax = upper.CL),
+                     colour = "black", linewidth = GROSOR_IC) +
+      geom_point(data = rej, aes(x = x_media, y = emmean, fill = Treatment),
+                 shape = 21, size = TAMANO_MEDIA, colour = "black", stroke = 0.35)
+  p <- p +
+    scale_fill_manual(values = c(fill_trt, setNames(caja_trt, paste0("caja_", names(caja_trt))))) +
+    scale_colour_manual(values = dot_trt) +
+    scale_x_continuous(breaks = 1:4, labels = NIVELES, limits = c(0.5, 4.5), expand = c(0, 0)) +
+    coord_cartesian(ylim = c(limites$ylo, limites$yhi)) +
+    labs(title = sp, subtitle = ELEVACION[[sp]], x = NULL,
+         y = if (con_eje_y) ETIQUETA_Y else NULL) +
+    tema_panel(con_eje_y, alpha(COLORES_ELEV[[ELEVACION[[sp]]]], ALFA_FONDO))
+  simbolos(p, rej, limites, altura, identical(r$modelo, "N * P"))
+}
+
+construir_figura <- function(solo_box = FALSE) {
+  set.seed(7)
+  y <- unlist(lapply(resultados, function(r) r$crudos$y))
+  if (!solo_box) y <- c(y, unlist(lapply(resultados, function(r) c(r$rej$lower.CL, r$rej$upper.CL))))
+  rango <- diff(range(y, na.rm = TRUE))
+  limites <- list(ylo = min(y, na.rm = TRUE) - 0.10 * rango,
+                  yhi = max(y, na.rm = TRUE) + 0.16 * rango,
+                  y_n = min(y, na.rm = TRUE) - 0.055 * rango)
+  paneles <- lapply(seq_len(nrow(especies)), function(j)
+    panel(resultados[[especies$figura[j]]], limites, con_eje_y = (j == 1), solo_box))
+  wrap_plots(paneles, ncol = nrow(especies))
+}
+```
+
+## 4.1 Emmeans + boxplot
+
+```{r fig-d18O, fig.width = 180/25.4, fig.height = 68/25.4}
+fig_d18O <- construir_figura()
+ggsave("fig_d18O_emmeans_boxplot_Bernacchi_EN.png", fig_d18O,
+       width = ANCHO_MM, height = ALTO_FILA_MM, units = "mm", dpi = 300)
+fig_d18O
+```
+
+## 4.2 Solo boxplot
+
+```{r fig-d18O-solo, fig.width = 180/25.4, fig.height = 68/25.4}
+fig_d18O_solo <- construir_figura(solo_box = TRUE)
+ggsave("fig_d18O_boxplot_only_Bernacchi_EN.png", fig_d18O_solo,
+       width = ANCHO_MM, height = ALTO_FILA_MM, units = "mm", dpi = 300)
+fig_d18O_solo
+```
+
+**Pie de figura sugerido (inglés):** *Leaf δ18O per treatment. Boxplots and pale points:
+individual trees; filled points with bars (4.1): estimated marginal means ± 95% CI of the
+mixed model (treatment fixed, block random) selected by likelihood-ratio test. Dashed line:
+control marginal mean (4.1) or control median (4.2). Symbols: contrast of each treatment
+against the control, p-values adjusted with Dunnett's method within each species
+(• p < 0.1, \* p < 0.05, \*\* p < 0.01,
+\*\*\* p < 0.001). Red n: cells with fewer than 3 trees. N×P: the selected model retained
+the interaction. Background shade: elevation.*
+
+# 5. Modelo dual de isótopos (δ18O + δ13C + iWUE)
+
+Lógica de Scheidegger et al. (2000): δ18O informa sobre la **conductancia estomática (gs)**
+y δ13C/iWUE sobre el cociente **A/gs**. Leídos juntos:
+
+| δ18O | δ13C / iWUE | Interpretación más probable |
+|---|---|---|
+| ↑ | ↑ | gs ↓ (cierre estomático), A sin cambio |
+| ↑ | = | gs ↓ y A ↓ en la misma proporción |
+| ↓ | = | gs ↑ y A ↑ en la misma proporción |
+| ↓ | ↓ | gs ↑, A sin cambio |
+| = | ↑ | A ↑ (más fotosíntesis), gs sin cambio |
+| = | ↓ | A ↓, gs sin cambio |
+
+Supuestos: misma agua de origen y misma humedad del aire entre tratamientos de una especie
+(razonable dentro de un sitio, pero no comprobable aquí). "↑/↓" = contraste con p < 0.10
+(según `P_AJUSTE`); "=" = sin efecto detectable, que **no** es lo mismo que demostrar que no
+hay efecto.
+
+Para δ13C e iWUE se usa aquí la misma selección por LRT que para δ18O. Los números deberían
+coincidir con tu cuaderno de iWUE/δ13C si allí se eligió el mismo modelo (compruébalo con
+`contrasts_vs_control_iWUE_d13C_Bernacchi_EN.csv`).
+
+```{r dual-ajustes}
+COL_13C  <- grep("^δ13C \\(", names(data), value = TRUE)[1]   # δ13C (‰ v.s.V-PDB)
+COL_IWUE <- grep("iWUE_Bernacchi", names(data), value = TRUE)[1]
+c(d13C = COL_13C, iWUE = COL_IWUE)
+
+contrastes_de <- function(columna) {
+  res <- list()
+  for (k in seq_len(nrow(especies))) {
+    sp <- especies$figura[k]
+    d  <- data %>% filter(species_label == especies$nombre_datos[k], !is.na(.data[[columna]]))
+    s  <- seleccionar(d, columna)
+    m  <- ajustar(d, s$modelo, columna = columna)
+    res[[sp]] <- list(especie = sp, modelo = s$modelo, rej = medias_y_contrastes(m))
+  }
+  map_dfr(poner_simbolos(res), function(r)
+    r$rej %>% filter(Treatment != "C") %>%
+      transmute(especie = r$especie, contraste = as.character(Treatment),
+                dif = diff_vs_C, p = p_fig, sig))
+}
+
+flecha <- function(dif, p) ifelse(p < 0.10, ifelse(dif > 0, "↑", "↓"), "=")
+
+dual <- contrastes %>%
+  transmute(especie, elevacion, contraste,
+            d18O = sprintf("%+.2f %s", diferencia, sig),
+            f18 = flecha(diferencia, p_fig)) %>%
+  left_join(contrastes_de(COL_13C) %>%
+              transmute(especie, contraste, d13C = sprintf("%+.2f %s", dif, sig),
+                        f13 = flecha(dif, p)), by = c("especie", "contraste")) %>%
+  left_join(contrastes_de(COL_IWUE) %>%
+              transmute(especie, contraste, iWUE = sprintf("%+.1f %s", dif, sig)),
+            by = c("especie", "contraste"))
+
+interpretar <- function(f18, f13) {
+  case_when(
+    f18 == "↑" & f13 == "↑" ~ "gs ↓ (cierre estomático)",
+    f18 == "↑" & f13 == "="      ~ "gs ↓ y A ↓ proporcionales",
+    f18 == "↓" & f13 == "="      ~ "gs ↑ y A ↑ proporcionales",
+    f18 == "↓" & f13 == "↓" ~ "gs ↑",
+    f18 == "="      & f13 == "↑" ~ "A ↑",
+    f18 == "="      & f13 == "↓" ~ "A ↓",
+    f18 == "↑" & f13 == "↓" ~ "no encaja: revisar (n, agua de origen)",
+    f18 == "↓" & f13 == "↑" ~ "no encaja: revisar (n, agua de origen)",
+    TRUE ~ "sin efecto")
+}
+dual$interpretacion <- interpretar(dual$f18, dual$f13)
+dual <- select(dual, especie, elevacion, contraste, d18O, d13C, iWUE, interpretacion)
+write.csv(dual, "dual_isotope_d18O_d13C_Bernacchi_EN.csv", row.names = FALSE,
+          fileEncoding = "UTF-8")
+knitr::kable(dual)
+```
+
+Diferencias contra el control: δ18O y δ13C en ‰, iWUE en µmol mol⁻¹.
+
+## 5.1 Correlación δ18O–δ13C entre árboles
+
+Si δ18O y δ13C varían juntos entre árboles (r > 0), lo más probable es que gs sea quien
+mueve los dos. Si no hay correlación, su variación responde a causas distintas.
+
+```{r dual-correlacion}
+correlaciones <- map_dfr(seq_len(nrow(especies)), function(k) {
+  d <- species_data[[especies$figura[k]]] %>% filter(!is.na(.data[[COL_13C]]))
+  ct <- cor.test(d[[COL_13C]], d[[COLUMNA]])
+  data.frame(especie = especies$figura[k], elevacion = especies$elevacion[k],
+             n = nrow(d), r = ct$estimate, p = ct$p.value)
+})
+knitr::kable(correlaciones, digits = 3)
+```
+
+# 6. *Myrcia* sp. nov. en detalle
+
+*Myrcia* es la especie con más árboles (n = 48 para δ18O) y la única fuera de los 1000 m con
+un efecto en δ18O (N). Aquí se comprueba si ese efecto depende de un árbol extremo y cómo se
+relaciona con δ13C.
+
+```{r myrcia-datos}
+SP_MYRCIA <- especies$figura[especies$nombre_datos == "Myrcia sp nov"]
+myrcia <- data %>%
+  filter(species_label == "Myrcia sp nov", !is.na(.data[[COLUMNA]])) %>%
+  mutate(Treatment = tratamiento(N, P),
+         z_d18O = (.data[[COLUMNA]] - mean(.data[[COLUMNA]])) / sd(.data[[COLUMNA]]))
+
+# Árboles más extremos en δ18O (|z| > 3 = candidato a valor atípico)
+myrcia %>% arrange(desc(abs(z_d18O))) %>%
+  select(TreeID, Plot, Bloque, Treatment, all_of(c(COLUMNA, COL_13C, COL_IWUE)), z_d18O) %>%
+  head(5) %>% knitr::kable(digits = 2)
+```
+
+## 6.1 Sensibilidad: el efecto de N sin el árbol extremo
+
+```{r myrcia-sensibilidad}
+atipicos <- filter(myrcia, abs(z_d18O) > 3)$TreeID
+sens <- map_dfr(list("todos los árboles" = myrcia,
+                     "sin |z| > 3"      = filter(myrcia, !TreeID %in% atipicos)),
+                function(d) {
+                  m <- ajustar(d, seleccion$modelo[seleccion$especie == SP_MYRCIA])
+                  medias_y_contrastes(m) %>% filter(Treatment != "C") %>%
+                    transmute(contraste = as.character(Treatment), n = nrow(d),
+                              diferencia = diff_vs_C, IC_95 = sprintf("[%.2f, %.2f]", diff_low, diff_high),
+                              p_none, p_dunnett)
+                }, .id = "datos")
+cat("Árboles con |z| > 3:", if (length(atipicos)) paste(atipicos, collapse = ", ") else "ninguno", "\n")
+knitr::kable(sens, digits = 3)
+```
+
+## 6.2 δ13C frente a δ18O por tratamiento
+
+```{r myrcia-figura, fig.width = 90/25.4, fig.height = 80/25.4}
+p_myrcia <- ggplot(myrcia, aes(x = .data[[COLUMNA]], y = .data[[COL_13C]], colour = Treatment)) +
+  geom_point(size = 1.4, alpha = 0.8) +
+  geom_point(data = filter(myrcia, TreeID %in% atipicos), shape = 1, size = 3.2,
+             colour = "black", stroke = 0.4) +
+  stat_ellipse(level = 0.68, linewidth = 0.4, show.legend = FALSE) +
+  scale_colour_manual(values = dot_trt) +
+  labs(x = ETIQUETA_Y, y = "δ¹³C (‰)", colour = NULL,
+       title = paste(SP_MYRCIA, "(2000 m)")) +
+  theme_classic(base_size = LETRA) +
+  theme(plot.title = element_text(face = "italic", size = LETRA, hjust = 0.5),
+        legend.position = "top")
+ggsave("fig_d18O_vs_d13C_Myrcia_Bernacchi_EN.png", p_myrcia,
+       width = 90, height = 80, units = "mm", dpi = 300)
+p_myrcia
+```
+
+Círculo abierto: árbol con |z| > 3 en δ18O. Elipses: ~1 DE de cada tratamiento.
+
+# 7. Observaciones
+
+*Escritas con los datos de `data_for_R_Bernacchi.xlsx` a fecha 08/12/2026. Si cambian los
+datos, revisa este texto contra las tablas de arriba.*
+
+**Modelo.** En las seis especies el LRT no retiene la interacción N×P, así que el modelo es
+N + P (+ bloque aleatorio). En *Alchornea*, *Myrcia* y *Weinmannia* la varianza de bloque
+es 0 (ajuste singular), es decir, el bloque no explica variación de δ18O. En esas especies
+los resultados equivalen a los de un modelo lineal sin bloque. Se puede mantener el bloque
+para que el diseño sea el mismo que en iWUE y δ13C.
+
+**Corrección de p.** Con Dunnett dentro de cada especie, solo queda un efecto con p < 0.05:
+N en *Myrcia*. Los efectos de 1000 m pasan a marginales (p ≈ 0.055–0.06). Con BH sobre los
+18 contrastes no sobrevive ninguno (el menor p_BH es ≈ 0.10). Por tanto, la respuesta de
+δ18O a la fertilización es **débil y específica de cada especie**. Conviene presentarla como
+tendencias coherentes con la fisiología, no como efectos robustos.
+
+**1000 m — *Pouteria torta*.** δ18O baja con P (≈ −1.2 ‰) y con N+P (≈ −1.75 ‰). N no tiene
+efecto, y N+P ≈ N + P (aditivo). δ13C e iWUE no cambian, y δ18O y δ13C no están
+correlacionados entre árboles. En el modelo dual eso apunta a **gs ↑ con A ↑ proporcional**:
+los árboles con P transpirarían más sin cambiar su eficiencia intrínseca en el uso del agua.
+Encaja con una limitación por P a 1000 m, donde P estimularía la actividad foliar en conjunto.
+Es la lectura más sólida a esta elevación, con n razonable (6–9 árboles por celda).
+
+**1000 m — *Clarisia racemosa*.** δ18O sube con N+P (≈ +4.4 ‰) y marginalmente con N
+(≈ +2.4 ‰). **No es interpretable con estos datos**:
+
+- la celda N tiene **un solo árbol** y el control solo 3;
+- los 3 controles (≈ 26–27 ‰) quedan ~3 ‰ por debajo de los tratamientos de la misma
+  especie y de *P. torta* en el mismo sitio, así que el "efecto" puede deberse a esos 3
+  árboles;
+- con N, δ18O sube mientras δ13C/iWUE bajan (p sin corregir ≈ 0.05 en δ13C), una
+  combinación que el modelo dual no explica con un cambio de gs ni de A.
+
+Mejor presentarlo como no concluyente y, si es posible, revisar esos 3 controles (posición,
+fecha de muestreo, tipo de hoja).
+
+**2000 m — *Myrcia* sp. nov.** N sube δ18O ≈ +0.8 ‰, el único efecto que resiste Dunnett.
+Parte se debe a un árbol muy extremo (TreeID 9090, 35.9 ‰, z ≈ 4.5, tratamiento N). Sin él, el
+efecto baja a ≈ +0.5 ‰: sigue siendo significativo sin corregir (p ≈ 0.035), pero con
+Dunnett pasa a marginal (p ≈ 0.09). δ13C e iWUE no cambian con N. La lectura dual es **gs ↓ con A ↓ proporcional**: N
+reduciría algo la apertura estomática y la fotosíntesis en la misma medida, sin cambiar iWUE.
+El efecto es pequeño (< 1 ‰) frente a la variación entre árboles. Merece la pena revisar si
+el árbol 9090 tiene algo particular antes de decidir si se queda.
+
+***Alchornea* (2000 m) y las especies de 3000 m.** Sin ningún efecto sobre δ18O. Sí hay una
+correlación positiva entre δ18O y δ13C entre árboles (r ≈ 0.3–0.4) en *Alchornea*,
+*Hedyosmum* y *Weinmannia*. Eso sugiere que la variación natural de gs entre individuos mueve
+los dos isótopos, aunque la fertilización no la altere.
+
+**Mensaje general.** La fertilización apenas cambia δ18O. Donde lo hace (*P. torta* con P,
+*Myrcia* con N) no cambia iWUE, lo que apunta a ajustes paralelos de gs y A más que a un
+cambio en el compromiso carbono–agua.
+
+# Archivos que genera
+
+- `models_d18O_Bernacchi_EN.csv` — coeficientes en el formato de tu tabla.
+- `contrasts_vs_control_d18O_Bernacchi_EN.csv` — contrastes de cada tratamiento contra el control.
+- `fig_d18O_emmeans_boxplot_Bernacchi_EN.png` — emmeans + boxplot.
+- `fig_d18O_boxplot_only_Bernacchi_EN.png` — solo boxplot.
+- `dual_isotope_d18O_d13C_Bernacchi_EN.csv` — δ18O, δ13C e iWUE contra el control, con interpretación dual.
+- `fig_d18O_vs_d13C_Myrcia_Bernacchi_EN.png` — δ13C frente a δ18O en *Myrcia*.
+
+```{r session}
+sessionInfo()
+```

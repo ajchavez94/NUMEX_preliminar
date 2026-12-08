@@ -171,7 +171,8 @@ vars_main <- c(
   "Narea (g m-2)"       = "N_area",
   "LPC (mg g-1 DM)"   = "LPC",
   "Parea (g m-2)"       = "P_area",
-  "Leaf N:P ratio (mass-based)"         = "N:P"
+  "Leaf N:P ratio (mass-based)"         = "N:P",
+   "SLA (cm² g-1)"                       = COL_SLA
 )
 
 vars_morpho <- c(

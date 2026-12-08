@@ -193,7 +193,7 @@ NUTRIENTES
 
 ```{r opciones-figura}
 # Nombres que se ven en la figura: "name_1" = Clarisia r.  |  "name_2" = C. racemosa
-NOMBRES <- "name_2"
+NOMBRES <- "name_1"
 
 # Grados de libertad de Satterthwaite: los mismos que da summary(modelo) con lmerTest,
 # así los p coinciden con las tablas del manuscrito.

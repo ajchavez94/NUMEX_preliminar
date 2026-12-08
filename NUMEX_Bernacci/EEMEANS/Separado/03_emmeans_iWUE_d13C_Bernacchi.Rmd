@@ -100,17 +100,21 @@ N_MINIMO <- 3          # celdas con menos árboles -> "n=" en rojo
 # ---- Dibujo -----------------------------------------------------------------
 DESPLAZAMIENTO <- 0.05  # separación boxplot (izq.) / media (der.). 0 = superpuestos
 ANCHO_CAJA     <- 0.50
-ALFA_CAJA      <- 0.45
+ALFA_CAJA      <- 0.80
 TAMANO_MEDIA   <- 2.2
 GROSOR_IC      <- 0.6
-TAMANO_PUNTO_MARGINAL <- 1.1
+# Símbolos de significación (los mismos en las secciones 4 y 5)
+TAMANO_ESTRELLA       <- 4.5   # tamaño de los asteriscos (antes 3.2), en negrita
+TAMANO_PUNTO_MARGINAL <- 1.5   # punto para 0.05 ≤ p < 0.10 (antes 1.1)
+SUBIR_PUNTO_MARGINAL  <- 0.04  # cuánto sube el punto (fracción del eje Y) para quedar
+                               # a la altura del centro de un asterisco
 
 # Fondo según elevación. Deja activa UNA de las dos líneas COLORES_ELEV:
 # (a) colores originales (amarillo / verde claro / verde oscuro) — SILENCIADO
 # COLORES_ELEV <- c("1000 m" = "#FFD43B", "2000 m" = "#9BD18B", "3000 m" = "#1B5E20")
 # (b) escala de grises tentativa: más clara = más baja, más oscura = más alta.
 #     Con ALFA_FONDO = 0.20 el fondo queda en ~#F2F2F2 / #E5E5E5 / #D9D9D9.
-COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B")
+COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B0")
 ALFA_FONDO   <- 0.5
 
 LETRA        <- 9     # puntos, a tamaño real
@@ -159,7 +163,7 @@ VARIABLES <- data.frame(clave   = clave_de(nombres_csv),
                         columna = vapply(nombres_csv, buscar_columna, character(1)),
                         stringsAsFactors = FALSE, row.names = NULL)
 stopifnot(!anyNA(VARIABLES$clave), !anyDuplicated(VARIABLES$clave))
-VARIABLES <- VARIABLES[order(match(VARIABLES$clave, c("d13C","iWUE", ))), ]  # iWUE abajo por ahora
+VARIABLES <- VARIABLES[order(match(VARIABLES$clave, c("d13C","iWUE"))), ]  # iWUE abajo por ahora
 VARIABLES$etiqueta <- unname(ETIQUETAS[VARIABLES$clave])
 VARIABLES   # comprueba: deben ser iWUE_Bernacchi y δ13C (‰ v.s.V-PDB)
 
@@ -413,6 +417,26 @@ marginal del modelo ± IC 95 % a la derecha**. Los símbolos se refieren a la me
 marginal. Con `DESPLAZAMIENTO <- 0` quedan superpuestos.
 
 ```{r panel-boxplot}
+# Añade los símbolos de significación a un panel. Lo usan las dos figuras
+# (sección 4 y sección 5), así que siempre salen iguales.
+#   sig = "***", "**", "*"  -> asteriscos en NEGRITA (texto)
+#   sig = "\u2022"           -> 0.05 ≤ p < 0.10: se dibuja como un PUNTO de ggplot
+#                              (el carácter "•" sale pequeño o como un cuadrado
+#                              según la fuente)
+#   sig = ""                -> nada (incluye el control)
+anadir_simbolos <- function(p, rej, altura) {
+  ast  <- filter(rej, sig %in% c("*", "**", "***"))
+  marg <- filter(rej, sig == "\u2022")
+  if (nrow(ast) > 0)
+    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
+                       vjust = 0, size = TAMANO_ESTRELLA, fontface = "bold")
+  if (nrow(marg) > 0)
+    p <- p + geom_point(data = marg,
+                        aes(x = x_centro, y = y_estrella + SUBIR_PUNTO_MARGINAL * altura),
+                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+  p
+}
+
 panel_box <- function(rej, crudos, limites, etiqueta_y, titulo, subtitulo,
                       con_eje_y, con_eje_x, interaccion, color_fondo) {
 
@@ -460,20 +484,8 @@ panel_box <- function(rej, crudos, limites, etiqueta_y, titulo, subtitulo,
           legend.position  = "none",
           panel.background = element_rect(fill = color_fondo, colour = NA))
 
-  # S\u00edmbolos de significaci\u00f3n. `sig` puede ser "***", "**", "*", "\u2022" o "".
-  # - Los asteriscos se escriben como TEXTO (geom_text).
-  # - El marginal (0.05 \u2264 p < 0.10) no se escribe como el car\u00e1cter "\u2022", porque
-  #   seg\u00fan la fuente sale muy peque\u00f1o o como un cuadrado; se dibuja como un
-  #   PUNTO de ggplot (geom_point, shape 16), un poco m\u00e1s arriba que el texto.
-  # Por eso se separan las filas en dos grupos: `ast` (asteriscos) y `marg` (punto).
-  ast  <- filter(rej, sig != "", sig != "\u2022")
-  marg <- filter(rej, sig == "\u2022")
-  if (nrow(ast) > 0)
-    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
-                       vjust = 0, size = 3.2, fontface = "bold")
-  if (nrow(marg) > 0)
-    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
-                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+  # Símbolos de significación (asteriscos en negrita; marginal como punto)
+  p <- anadir_simbolos(p, rej, altura)
 
   if (nrow(pocas) > 0)
     p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
@@ -618,15 +630,8 @@ panel_solo_box <- function(rej, crudos, limites, etiqueta_y, titulo, subtitulo,
           legend.position  = "none",
           panel.background = element_rect(fill = color_fondo, colour = NA))
 
-  # Símbolos de las emmeans: asteriscos como texto, marginal (•) como punto
-  ast  <- filter(rej, sig != "", sig != "•")
-  marg <- filter(rej, sig == "•")
-  if (nrow(ast) > 0)
-    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
-                       vjust = 0, size = 3.2, fontface = "bold")
-  if (nrow(marg) > 0)
-    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
-                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+  # Símbolos de las emmeans (misma función que en la sección 4)
+  p <- anadir_simbolos(p, rej, altura)
 
   if (nrow(pocas) > 0)
     p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
@@ -648,6 +653,14 @@ fig_solo_box <- construir_figura(solo_box = TRUE)
 ggsave("fig_iWUE_d13C_boxplot_only_Bernacchi_EN.png", fig_solo_box,
        width = ANCHO_MM, height = ALTO_FILA_MM * 2, units = "mm", dpi = 300)
 fig_solo_box
+```
+
+## 5.2 Solo iWUE (solo boxplot)
+
+```{r fig-solo-box-iWUE, fig.width = 180/25.4, fig.height = 68/25.4}
+fig_solo_box_iWUE <- construir_figura("iWUE", solo_box = TRUE)
+ggsave("fig_iWUE_boxplot_only_Bernacchi_EN.png", fig_solo_box_iWUE, width = ANCHO_MM, height = ALTO_FILA_MM, units = "mm", dpi = 300)
+fig_solo_box_iWUE
 ```
 
 **Pie de figura sugerido (inglés):** *Distribution of individual trees per treatment

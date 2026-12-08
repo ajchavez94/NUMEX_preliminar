@@ -50,12 +50,12 @@ from matplotlib.patches import Patch
 #                 tabla (dos especies por elevación). CORRÍGELO si no es así.
 #                 El orden de esta lista es el orden de las filas de la leyenda.
 ESPECIES = [
-    ('P. torta',        1000),
-    ('C. racemosa',     1000),
-    ('A. lojaensis',    2000),
-    ('Myrcia sp. nov.', 2000),
-    ('H. purpurascens', 3000),
-    ('W. loxensis',     3000),
+    ('Pouteria ',        1000),
+    ('Clarisia ',     1000),
+    ('Alchornea',    2000),
+    ('Myrcia', 2000),
+    ('Hedyosmum', 3000),
+    ('Weinmannia',     3000),
 ]
 ELEV = dict(ESPECIES)
 
