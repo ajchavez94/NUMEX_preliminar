@@ -136,7 +136,7 @@ MODO_MANUSCRITO <- "none"
 # Nombres de especie en todas las figuras y CSV:
 #   "name_1" = género + inicial del epíteto  (Clarisia r.)
 #   "name_2" = inicial del género + epíteto  (C. racemosa)
-NOMBRES <- "name_2"
+NOMBRES <- "name_1"
 
 # Umbral de tamaño de celda por debajo del cual se marca la n en rojo
 N_MINIMO <- 3

@@ -1,0 +1,941 @@
+---
+title: "Medias marginales estimadas (emmeans) de DBH y área basal, con boxplots — Bernacchi (NUMEX N×P)"
+author: "Andrea Chávez"
+date: "2026-12-09"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    code_folding: show
+    df_print: kable
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 7.1, fig.height = 3.2, dpi = 150)
+```
+
+# Qué hace este cuaderno
+
+El mismo enfoque que `04_emmeans_d18O_Bernacchi.Rmd`, ahora para el **tamaño de
+los árboles**: diámetro a la altura del pecho (`dbh_2024`, cm) y área basal
+(`area_basal_m2`, aquí en cm²). La pregunta: **¿son más grandes los árboles en
+las parcelas fertilizadas que en el control?**
+
+```
+data_for_R_Bernacchi.xlsx ──► por especie: N * P  vs  N + P  (ML, test de razón de verosimilitud)
+                                    │
+                                    ├─ p(LRT) < ALFA_LRT  → se queda N * P
+                                    └─ si no              → N + P
+                                    ▼
+                    modelo final (REML) ──► coeficientes + medias marginales + contrastes ──► figuras
+```
+
+**Dos estructuras de efectos aleatorios, en secciones separadas** para poder
+revisar las unidades experimentales:
+
+| Sección | Efectos aleatorios | Qué cuenta como réplica | Equivale a |
+|---|---|---|---|
+| **4. Modelo A — Bloque** | `(1 | Block)` | cada **árbol** | los cuadernos de δ18O / iWUE / δ13C |
+| **5. Modelo B — Bloque + Plot** | `(1 | Block) + (1 | Plot)` | cada **parcela** (los árboles de una parcela comparten su efecto) | diseño de bloques con submuestreo |
+| **6. Comparación A vs B** | — | — | — |
+
+En NUMEX cada tratamiento se aplica a **una parcela por bloque**, y dentro de
+cada parcela se midieron 1–5 árboles de cada especie (sección 3). Si los
+árboles de una misma parcela se parecen entre sí, el modelo A cuenta réplicas
+que no son independientes y da p demasiado pequeños; el modelo B lo corrige.
+Si los árboles de una parcela no se parecen más entre sí que los de parcelas
+distintas (varianza de parcela = 0), los dos modelos dan lo mismo. La columna
+`df` (grados de libertad de Satterthwaite) de cada tabla de contrastes dice qué
+está contando el modelo: cerca del número de árboles en A, cerca del número de
+parcelas en B cuando la parcela importa.
+
+**Escala log.** El DBH es muy asimétrico. En log, los efectos se leen como
+razones ("N+P = 1.25 × control" = 25 % más grueso) y las medias marginales son
+medias geométricas. Se cambia con `ESCALA`.
+
+**DBH frente a área basal.** El área basal de un árbol es π·(DBH/200)², así que
+en escala log `log(AB) = 2·log(DBH) + constante`: los dos análisis dan
+**exactamente los mismos p** y la razón de AB es la razón de DBH al cuadrado
+(un DBH 10 % mayor = 21 % más de área basal). En escala original sí difieren
+(sección 7).
+
+**Especies.** *Alchornea* y *Myrcia* (2000 m) no tienen DBH en el Excel. Se
+saltan automáticamente.
+
+Símbolos: `***` p < 0.001, `**` p < 0.01, `*` p < 0.05, `•` 0.05 ≤ p < 0.10.
+Contrastes contra el control, Dunnett dentro de cada especie (BH sobre todos los
+contrastes de la variable como comprobación), igual que en δ18O.
+
+```{r librerias}
+library(readxl)
+library(dplyr)
+library(purrr)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(ggplot2)
+library(patchwork)
+```
+
+# 1. Opciones
+
+```{r opciones}
+CARPETA <- "C:/Users/Andrea/Downloads/NUMEX_preliminar/NUMEX_Bernacci/EEMEANS/DBH"
+if (dir.exists(CARPETA)) {
+  knitr::opts_knit$set(root.dir = CARPETA)   # para el botón Knit
+  if (interactive()) setwd(CARPETA)           # para cuando ejecutas los chunks a mano
+}
+
+ARCHIVO <- "data_for_R_Bernacchi.xlsx"
+HOJA    <- "data"
+
+# Variables de tamaño. 'factor' cambia unidades (m² -> cm²) antes de analizar.
+VARIABLES <- list(
+  DBH = list(columna = "dbh_2024",      factor = 1,   etiqueta = "DBH (cm)"),
+  AB  = list(columna = "area_basal_m2", factor = 1e4, etiqueta = "Área basal (cm\u00b2)")
+)
+
+# Altura: complemento opcional. Si la columna no existe o alguna especie no tiene
+# altura en los cuatro tratamientos, se omite sola (no hace falta tocar nada).
+ANALIZAR_ALTURA <- TRUE
+V_ALTURA <- list(columna = "height_2024", factor = 1, etiqueta = "Altura (m)")
+
+# "log" (recomendado para tamaños) u "original"
+ESCALA <- "log"
+
+# Las dos estructuras de efectos aleatorios (secciones 4 y 5).
+# 'sufijo' se añade al nombre de los archivos que genera cada modelo.
+MODELOS <- list(
+  A = list(nombre = "Modelo A: Bloque",        parcela = FALSE, sufijo = "block"),
+  B = list(nombre = "Modelo B: Bloque + Plot", parcela = TRUE,  sufijo = "block_plot")
+)
+
+# Selección de modelo
+ALFA_LRT <- 0.05
+
+# p que deciden los símbolos de la figura: "dunnett" (recomendado), "none" o "BH"
+P_AJUSTE <- "dunnett"
+
+NOMBRES  <- "name_2"   # "name_1" = Clarisia r. ; "name_2" = C. racemosa
+N_MINIMO <- 3          # celdas con menos árboles -> "n=" en rojo
+Z_ATIPICO <- 3         # |z| (en log) para la prueba sin atípicos
+
+# ---- Dibujo (igual que en δ18O) ----------------------------------------------
+DESPLAZAMIENTO  <- 0.05
+ANCHO_CAJA      <- 0.50
+ANCHO_CAJA_SOLO <- 0.60
+ALFA_CAJA       <- 0.45
+TAMANO_MEDIA    <- 2.2
+GROSOR_IC       <- 0.6
+TAMANO_PUNTO_MARGINAL <- 1.1
+COLORES_ELEV <- c("1000 m" = "#F7F7F7", "2000 m" = "#DADADA", "3000 m" = "#B0B0B0")
+ALFA_FONDO   <- 0.5
+LETRA        <- 9
+ANCHO_PANEL_MM <- 30   # 6 paneles = 180 mm, como en δ18O
+ALTO_FILA_MM <- 68
+PROPORCION   <- 1.8
+
+emm_options(lmer.df = "satterthwaite")
+```
+
+# 2. Datos
+
+```{r datos}
+data <- read_excel(ARCHIVO, sheet = HOJA) %>%
+  mutate(Block = factor(Bloque),
+         Parcela = factor(paste(Site, Plot, sep = "_")))   # Plot se repite entre sitios
+
+for (v in VARIABLES)
+  if (!v$columna %in% names(data)) stop("No encuentro la columna ", v$columna, call. = FALSE)
+stopifnot(all(data$N %in% c(0, 1)), all(data$P %in% c(0, 1)))
+
+# Comprobación: el área basal del Excel es π·(DBH/200)²
+con_dbh <- !is.na(data$dbh_2024)
+stopifnot(isTRUE(all.equal(data$area_basal_m2[con_dbh],
+                           pi * (data$dbh_2024[con_dbh] / 200)^2, tolerance = 1e-3)))
+
+especies_todas <- data.frame(
+  nombre_datos = c("Pouteria torta", "Clarisia racemosa", "Alchornea lojaensis",
+                   "Myrcia sp nov", "Hedyosmum purpurascens", "Weinmannia loxensis"),
+  name_1       = c("Pouteria t.", "Clarisia r.", "Alchornea l.",
+                   "Myrcia sp. nov.", "Hedyosmum p.", "Weinmannia l."),
+  name_2       = c("P. torta", "C. racemosa", "A. lojaensis",
+                   "Myrcia sp. nov.", "H. purpurascens", "W. loxensis"),
+  elevacion    = c("1000 m", "1000 m", "2000 m", "2000 m", "3000 m", "3000 m"),
+  stringsAsFactors = FALSE
+)
+especies_todas$figura <- especies_todas[[NOMBRES]]
+especies_todas$n_dbh <- sapply(especies_todas$nombre_datos, function(sp)
+  sum(data$species_label == sp & !is.na(data$dbh_2024)))
+
+# Especies sin DBH: se avisan y se dejan fuera
+sin_datos <- filter(especies_todas, n_dbh == 0)
+if (nrow(sin_datos) > 0)
+  message("Sin DBH en el Excel (se omiten): ", paste(sin_datos$figura, collapse = ", "))
+especies <- filter(especies_todas, n_dbh > 0)
+ELEVACION <- setNames(especies$elevacion, especies$figura)
+
+# ¿Hay altura suficiente? (columna presente y cada especie con datos en C, N, P y N+P)
+HAY_ALTURA <- ANALIZAR_ALTURA && V_ALTURA$columna %in% names(data) &&
+  all(sapply(especies$nombre_datos, function(sp) {
+    d <- filter(data, species_label == sp, !is.na(.data[[V_ALTURA$columna]]))
+    nrow(d) > 0 && n_distinct(paste(d$N, d$P)) == 4
+  }))
+if (ANALIZAR_ALTURA && !HAY_ALTURA)
+  message("Sin datos de altura suficientes en '", V_ALTURA$columna,
+          "': se omiten las secciones de altura")
+
+especies_todas$n_altura <- sapply(especies_todas$nombre_datos, function(sp)
+  if (V_ALTURA$columna %in% names(data))
+    sum(data$species_label == sp & !is.na(data[[V_ALTURA$columna]])) else 0L)
+select(especies_todas, especie = figura, elevacion, n_dbh, n_altura)
+
+NIVELES <- c("C", "N", "P", "N+P")
+tratamiento <- function(N, P) factor(
+  ifelse(N == 0 & P == 0, "C", ifelse(N == 1 & P == 0, "N",
+  ifelse(N == 0 & P == 1, "P", "N+P"))), levels = NIVELES)
+
+# Transformación de la escala de análisis y su inversa
+TR  <- if (ESCALA == "log") log else identity
+INV <- if (ESCALA == "log") exp else identity
+
+datos_de <- function(v, sp) {
+  data %>%
+    filter(species_label == sp, !is.na(.data[[v$columna]])) %>%
+    mutate(Treatment = tratamiento(N, P),
+           valor = .data[[v$columna]] * v$factor,   # unidades de la figura
+           y     = TR(valor))                       # escala del análisis
+}
+```
+
+## 2.1 Descriptivos (los datos tal cual)
+
+```{r descriptivos}
+descriptivos <- map_dfr(names(VARIABLES), function(nv) {
+  v <- VARIABLES[[nv]]
+  map_dfr(seq_len(nrow(especies)), function(k) {
+    datos_de(v, especies$nombre_datos[k]) %>% group_by(Treatment) %>%
+      summarise(n = n(), media = mean(valor), sd = sd(valor), mediana = median(valor),
+                min = min(valor), max = max(valor), .groups = "drop") %>%
+      mutate(variable = nv, especie = especies$figura[k],
+             elevacion = especies$elevacion[k], .before = 1)
+  })
+})
+knitr::kable(filter(descriptivos, variable == "DBH"), digits = 1,
+             caption = "DBH (cm)")
+knitr::kable(filter(descriptivos, variable == "AB"), digits = 0,
+             caption = "Área basal (cm²)")
+```
+
+# 3. Unidades experimentales
+
+Antes de elegir el modelo, conviene ver la estructura real de los datos:
+**bloque → parcela (= tratamiento) → árboles**.
+
+## 3.1 Árboles y parcelas por tratamiento
+
+```{r unidades_resumen}
+unidades <- map_dfr(seq_len(nrow(especies)), function(k) {
+  datos_de(VARIABLES$DBH, especies$nombre_datos[k]) %>%
+    mutate(especie = especies$figura[k])
+})
+
+unidades %>%
+  group_by(especie, Treatment) %>%
+  summarise(arboles = n(), parcelas = n_distinct(Parcela),
+            bloques = n_distinct(Block),
+            arboles_por_parcela = paste(sort(as.integer(table(droplevels(Parcela)))),
+                                        collapse = ", "),
+            .groups = "drop") %>%
+  mutate(especie = factor(especie, levels = especies$figura)) %>% arrange(especie) %>%
+  knitr::kable(caption = "arboles_por_parcela: nº de árboles en cada parcela del tratamiento")
+
+unidades %>%
+  group_by(especie) %>%
+  summarise(arboles = n(), parcelas = n_distinct(Parcela), bloques = n_distinct(Block),
+            .groups = "drop") %>%
+  mutate(especie = factor(especie, levels = especies$figura)) %>% arrange(especie) %>%
+  knitr::kable(caption = "Totales por especie")
+```
+
+## 3.2 Mapa bloque × tratamiento
+
+Cada celda: `parcela (nº de árboles)`. Una celda vacía = ese tratamiento no
+tiene árboles medidos de la especie en ese bloque.
+
+```{r unidades_mapa}
+unidades %>%
+  group_by(especie, Block, Treatment) %>%
+  summarise(celda = paste0(unique(Plot), " (", n(), ")"), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = Treatment, values_from = celda, values_fill = "",
+                     names_expand = TRUE) %>%
+  mutate(especie = factor(especie, levels = especies$figura)) %>%
+  arrange(especie, Block) %>%
+  select(especie, Bloque = Block, any_of(NIVELES)) %>%
+  knitr::kable()
+```
+
+## 3.3 ¿Se parecen los árboles de una misma parcela?
+
+Correlación intraparcela (ICC) del DBH en la escala del análisis, a partir de
+un modelo solo con parcela (`y ~ Treatment + (1 | Parcela)`). ICC ≈ 0: los
+árboles de una parcela son casi independientes y el modelo A es aceptable.
+ICC alto: los árboles de una parcela repiten información y hay que usar el
+modelo B.
+
+```{r icc}
+map_dfr(seq_len(nrow(especies)), function(k) {
+  d <- datos_de(VARIABLES$DBH, especies$nombre_datos[k])
+  m <- suppressMessages(suppressWarnings(
+    lmer(y ~ Treatment + (1 | Parcela), data = d,
+         control = lmerControl(check.conv.singular = "ignore"))))
+  vc <- as.data.frame(VarCorr(m))
+  v_p <- vc$vcov[vc$grp == "Parcela"]; v_r <- vc$vcov[vc$grp == "Residual"]
+  data.frame(especie = especies$figura[k], var_parcela = v_p, var_residual = v_r,
+             ICC = v_p / (v_p + v_r))
+}) %>% knitr::kable(digits = 3, caption = paste("DBH, escala", ESCALA))
+```
+
+# Funciones comunes
+
+Las mismas funciones sirven para los dos modelos; solo cambia el argumento
+`parcela`.
+
+```{r funciones}
+aleatorios <- function(parcela) if (parcela) "(1 | Block) + (1 | Parcela)" else "(1 | Block)"
+
+ajustar <- function(d, rhs, reml = TRUE, parcela) {
+  f <- as.formula(paste("y ~", rhs, "+", aleatorios(parcela)))
+  suppressMessages(suppressWarnings(
+    lmer(f, data = d, REML = reml,
+         control = lmerControl(check.conv.singular = "ignore"))))
+}
+
+estrellas <- function(p) {
+  case_when(is.na(p) ~ "", p < 0.001 ~ "***", p < 0.01 ~ "**",
+            p < 0.05 ~ "*", p < 0.10 ~ "\u2022", TRUE ~ "")
+}
+
+# Medias marginales y contrastes contra el control.
+# Todo se calcula en la escala del análisis y luego se devuelve a la original:
+#   escala log      -> media geométrica e IC; contraste = razón tratamiento / control
+#   escala original -> media aritmética e IC; contraste = diferencia
+medias_y_contrastes <- function(m) {
+  emm <- emmeans(m, ~ N * P, at = list(N = c(0, 1), P = c(0, 1)))
+  rej <- as.data.frame(emm)
+  fila  <- function(n, p) which(rej$N == n & rej$P == p)
+  pesos <- function(n, p) { v <- rep(0, nrow(rej)); v[fila(n, p)] <- 1; v[fila(0, 0)] <- -1; v }
+  metodo <- list("N" = pesos(1, 0), "P" = pesos(0, 1), "N+P" = pesos(1, 1))
+  ct <- as.data.frame(summary(contrast(emm, method = metodo, adjust = "none"),
+                              infer = c(TRUE, TRUE)))
+  ct_d <- as.data.frame(contrast(emm, method = metodo, adjust = "dunnettx"))
+  rej$Treatment <- tratamiento(rej$N, rej$P)
+  rej <- mutate(rej, media = INV(emmean), low = INV(lower.CL), high = INV(upper.CL))
+  left_join(rej,
+            transmute(ct, Treatment = factor(as.character(contrast), levels = NIVELES),
+                      efecto = INV(estimate), efecto_low = INV(lower.CL),
+                      efecto_high = INV(upper.CL), df_contraste = df,
+                      p_none = p.value, p_dunnett = ct_d$p.value),
+            by = "Treatment")
+}
+
+seleccionar <- function(d, parcela) {
+  m_int <- ajustar(d, "N * P", reml = FALSE, parcela = parcela)
+  m_add <- ajustar(d, "N + P", reml = FALSE, parcela = parcela)
+  p_lrt <- anova(m_add, m_int)$`Pr(>Chisq)`[2]
+  list(p_lrt = p_lrt, aic_add = AIC(m_add), aic_int = AIC(m_int),
+       modelo = if (!is.na(p_lrt) && p_lrt < ALFA_LRT) "N * P" else "N + P")
+}
+
+poner_simbolos <- function(res) {
+  todos <- map_dfr(res, ~ transmute(.x$rej, especie = .x$especie, Treatment, p_none)) %>%
+    filter(Treatment != "C")
+  todos$p_BH <- p.adjust(todos$p_none, method = "BH")
+  map(res, function(r) {
+    r$rej <- r$rej %>%
+      left_join(filter(todos, especie == r$especie) %>% select(Treatment, p_BH),
+                by = "Treatment") %>%
+      mutate(p_fig = switch(P_AJUSTE, none = p_none, dunnett = p_dunnett, BH = p_BH,
+                            stop("P_AJUSTE debe ser 'none', 'dunnett' o 'BH'")),
+             sig = estrellas(p_fig))
+    r
+  })
+}
+
+# Análisis completo de una variable. 'filtro' permite quitar árboles (sensibilidad).
+analizar <- function(v, parcela, filtro = function(d) d) {
+  res <- list(); sel <- list()
+  for (k in seq_len(nrow(especies))) {
+    sp <- especies$figura[k]
+    d  <- filtro(datos_de(v, especies$nombre_datos[k]))
+    s  <- seleccionar(d, parcela)
+    m  <- ajustar(d, s$modelo, parcela = parcela)
+    rej <- medias_y_contrastes(m) %>%
+      left_join(count(d, Treatment, name = "n_obs"), by = "Treatment") %>%
+      left_join(d %>% group_by(Treatment) %>% summarise(n_parcelas = n_distinct(Parcela)),
+                by = "Treatment")
+    res[[sp]] <- list(especie = sp, modelo = s$modelo, m = m, n = nrow(d), rej = rej,
+                      crudos = transmute(d, y, valor, Treatment, TreeID, Parcela))
+    sel[[sp]] <- data.frame(especie = sp, elevacion = ELEVACION[[sp]], n = nrow(d),
+                            AIC_aditivo = s$aic_add, AIC_interaccion = s$aic_int,
+                            LRT_p = s$p_lrt, modelo = s$modelo)
+  }
+  list(resultados = poner_simbolos(res), seleccion = bind_rows(sel))
+}
+
+tabla_contrastes <- function(resultados) {
+  map_dfr(resultados, function(r) {
+    r$rej %>% filter(Treatment != "C") %>%
+      transmute(especie = r$especie, elevacion = ELEVACION[[r$especie]], modelo = r$modelo,
+                contraste = as.character(Treatment), n_obs, n_parcelas, df = df_contraste,
+                efecto, efecto_low, efecto_high, p_none, p_dunnett, p_BH, p_fig, sig)
+  })
+}
+
+NOMBRE_EFECTO <- if (ESCALA == "log") "razón vs C" else "diferencia vs C"
+formato_efecto <- function(e, lo, hi) {
+  if (ESCALA == "log")
+    sprintf("%.2f [%.2f, %.2f] (%+.0f %%)", e, lo, hi, 100 * (e - 1))
+  else sprintf("%+.2f [%.2f, %.2f]", e, lo, hi)
+}
+
+# ---- Tablas de cada modelo ----------------------------------------------------
+tabla_varianzas <- function(a) {
+  map_dfr(a$resultados, function(r) {
+    vc <- as.data.frame(VarCorr(r$m))
+    data.frame(especie = r$especie,
+               var_parcela  = if ("Parcela" %in% vc$grp) vc$vcov[vc$grp == "Parcela"] else NA,
+               var_bloque   = vc$vcov[vc$grp == "Block"],
+               var_residual = vc$vcov[vc$grp == "Residual"],
+               singular = isSingular(r$m))
+  })
+}
+
+formato <- function(est, se, p)
+  sprintf("%.3f%s (SE = %.3f, p = %s)", est, gsub("\u2022", "", estrellas(p)), se,
+          ifelse(p < 0.001, "<0.001", sprintf("%.3f", p)))
+
+tabla_coeficientes <- function(an, sufijo) {
+  tc <- imap_dfr(an, function(a, nv) {
+    map_dfr(a$resultados, function(r) {
+      co <- as.data.frame(summary(r$m)$coefficients)
+      data.frame(Term = c(rownames(co), "n (obs.)"),
+                 valor = c(formato(co$Estimate, co$`Std. Error`, co$`Pr(>|t|)`), r$n),
+                 columna = paste(nv, ESCALA, ELEVACION[[r$especie]], r$especie, sep = " | "))
+    })
+  }) %>% tidyr::pivot_wider(names_from = columna, values_from = valor)
+  write.csv(tc, paste0("models_DBH_basal_area_", sufijo, "_Bernacchi_EN.csv"),
+            row.names = FALSE, fileEncoding = "UTF-8")
+  tc
+}
+
+tabla_contrastes_completa <- function(an, sufijo) {
+  ct <- imap_dfr(an, function(a, nv) {
+    medias <- map_dfr(a$resultados, ~ transmute(.x$rej, especie = .x$especie, Treatment, media))
+    tabla_contrastes(a$resultados) %>%
+      left_join(filter(medias, Treatment == "C") %>% select(especie, media_C = media),
+                by = "especie") %>%
+      left_join(transmute(medias, especie, contraste = as.character(Treatment),
+                          media_trat = media), by = c("especie", "contraste")) %>%
+      mutate(variable = nv, .before = 1)
+  })
+  write.csv(select(ct, -p_fig),
+            paste0("contrasts_vs_control_DBH_basal_area_", sufijo, "_Bernacchi_EN.csv"),
+            row.names = FALSE, fileEncoding = "UTF-8")
+  ct
+}
+
+mostrar_contrastes <- function(ct) {
+  ct %>%
+    transmute(variable, especie, elevacion, contraste, n_obs, n_parcelas,
+              df = round(df, 1),
+              media_C = round(media_C, 1), media_trat = round(media_trat, 1),
+              !!NOMBRE_EFECTO := formato_efecto(efecto, efecto_low, efecto_high),
+              p_none = round(p_none, 4), p_dunnett = round(p_dunnett, 4),
+              p_BH = round(p_BH, 4), sig) %>%
+    knitr::kable()
+}
+```
+
+```{r funciones_figura}
+C_N  <- "#c0392b"; C_P <- "#2c6fbb"; C_NP <- "#7f7f7f"
+fill_trt <- c("C" = "#ffffff", "N" = C_N, "P" = C_P, "N+P" = C_NP)
+caja_trt <- c("C" = "#d9d9d9", "N" = C_N, "P" = C_P, "N+P" = C_NP)
+dot_trt  <- c("C" = "#7a7a7a", "N" = C_N, "P" = C_P, "N+P" = "#555555")
+
+tema_panel <- function(con_eje_y, color_fondo)
+  theme_classic(base_size = LETRA) +
+  theme(aspect.ratio     = PROPORCION,
+        plot.title       = element_text(size = LETRA, face = "italic", hjust = 0.5),
+        plot.subtitle    = element_text(size = LETRA - 1, hjust = 0.5, colour = "grey30"),
+        axis.text.x      = element_text(colour = "black", size = LETRA - 1),
+        axis.text.y      = if (con_eje_y) element_text(colour = "black") else element_blank(),
+        axis.title.y     = element_text(size = LETRA),
+        legend.position  = "none",
+        panel.background = element_rect(fill = color_fondo, colour = NA))
+
+simbolos <- function(p, rej, limites, altura, interaccion) {
+  ast  <- filter(rej, sig != "", sig != "\u2022")
+  marg <- filter(rej, sig == "\u2022")
+  pocas <- filter(rej, n_obs < N_MINIMO)
+  if (nrow(ast) > 0)
+    p <- p + geom_text(data = ast, aes(x = x_centro, y = y_estrella, label = sig),
+                       vjust = 0, size = 3.2, fontface = "bold")
+  if (nrow(marg) > 0)
+    p <- p + geom_point(data = marg, aes(x = x_centro, y = y_estrella + 0.03 * altura),
+                        shape = 16, size = TAMANO_PUNTO_MARGINAL)
+  if (nrow(pocas) > 0)
+    p <- p + geom_text(data = pocas, aes(x = x_centro, y = limites$y_n,
+                                          label = paste0("n=", n_obs)),
+                       size = 2.0, colour = "#c0392b", fontface = "bold")
+  if (interaccion)
+    p <- p + annotate("text", x = 0.6, y = limites$yhi, label = "N\u00d7P",
+                      hjust = 0, vjust = 1.2, size = 2.1, colour = "grey30", fontface = "italic")
+  p
+}
+
+# Todo se dibuja en la escala del análisis (y); el eje se etiqueta en valores reales.
+eje_y <- function(limites) {
+  if (ESCALA != "log") return(scale_y_continuous())
+  rotulos <- c(1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
+  dentro  <- rotulos[log(rotulos) >= limites$ylo & log(rotulos) <= limites$yhi]
+  scale_y_continuous(breaks = log(dentro), labels = dentro)
+}
+
+panel <- function(r, limites, con_eje_y, solo_box, etiqueta) {
+  rej <- r$rej; crudos <- r$crudos; sp <- r$especie
+  altura <- limites$yhi - limites$ylo
+  desp   <- if (solo_box) 0 else DESPLAZAMIENTO
+  ancho  <- if (solo_box) ANCHO_CAJA_SOLO else ANCHO_CAJA
+  crudos$x     <- as.integer(crudos$Treatment) - desp
+  rej$x_media  <- as.integer(rej$Treatment) + desp
+  rej$x_centro <- as.integer(rej$Treatment)
+  tope <- crudos %>% group_by(Treatment) %>% summarise(y_max_crudo = max(y), .groups = "drop")
+  rej  <- left_join(rej, tope, by = "Treatment")
+  arriba <- if (solo_box) rej$y_max_crudo else pmax(rej$upper.CL, rej$y_max_crudo, na.rm = TRUE)
+  rej$y_estrella <- pmin(arriba + 0.03 * altura, limites$yhi - 0.06 * altura)
+  referencia <- if (solo_box) median(crudos$y[crudos$Treatment == "C"])
+                else rej$emmean[rej$Treatment == "C"]
+
+  p <- ggplot() +
+    geom_hline(yintercept = referencia, colour = "grey55", linetype = "dashed", linewidth = 0.35) +
+    geom_boxplot(data = crudos, aes(x = x, y = y, group = Treatment,
+                                    fill = paste0("caja_", Treatment)),
+                 width = ancho, alpha = ALFA_CAJA, outlier.shape = NA,
+                 colour = "grey25", linewidth = 0.3) +
+    geom_jitter(data = crudos, aes(x = x, y = y, colour = Treatment),
+                width = ancho * 0.25, height = 0, size = 0.7, alpha = 0.55)
+  if (!solo_box)
+    p <- p +
+      geom_linerange(data = rej, aes(x = x_media, ymin = lower.CL, ymax = upper.CL),
+                     colour = "black", linewidth = GROSOR_IC) +
+      geom_point(data = rej, aes(x = x_media, y = emmean, fill = Treatment),
+                 shape = 21, size = TAMANO_MEDIA, colour = "black", stroke = 0.35)
+  p <- p +
+    scale_fill_manual(values = c(fill_trt, setNames(caja_trt, paste0("caja_", names(caja_trt))))) +
+    scale_colour_manual(values = dot_trt) +
+    scale_x_continuous(breaks = 1:4, labels = NIVELES, limits = c(0.5, 4.5), expand = c(0, 0)) +
+    eje_y(limites) +
+    coord_cartesian(ylim = c(limites$ylo, limites$yhi)) +
+    labs(title = sp, subtitle = ELEVACION[[sp]], x = NULL,
+         y = if (con_eje_y) etiqueta else NULL) +
+    tema_panel(con_eje_y, alpha(COLORES_ELEV[[ELEVACION[[sp]]]], ALFA_FONDO))
+  simbolos(p, rej, limites, altura, identical(r$modelo, "N * P"))
+}
+
+construir_figura <- function(resultados, etiqueta, solo_box = FALSE) {
+  set.seed(7)
+  y <- unlist(lapply(resultados, function(r) r$crudos$y))
+  if (!solo_box) y <- c(y, unlist(lapply(resultados, function(r) c(r$rej$lower.CL, r$rej$upper.CL))))
+  rango <- diff(range(y, na.rm = TRUE))
+  limites <- list(ylo = min(y, na.rm = TRUE) - 0.10 * rango,
+                  yhi = max(y, na.rm = TRUE) + 0.16 * rango,
+                  y_n = min(y, na.rm = TRUE) - 0.055 * rango)
+  paneles <- lapply(seq_len(nrow(especies)), function(j)
+    panel(resultados[[especies$figura[j]]], limites, con_eje_y = (j == 1), solo_box, etiqueta))
+  wrap_plots(paneles, ncol = nrow(especies))
+}
+
+guardar <- function(fig, nombre)
+  ggsave(nombre, fig, width = ANCHO_PANEL_MM * nrow(especies), height = ALTO_FILA_MM,
+         units = "mm", dpi = 300)
+
+# Quitar una parcela cada vez (para cada modelo)
+sin_una_parcela <- function(v, parcela) {
+  map_dfr(seq_len(nrow(especies)), function(k) {
+    d0 <- datos_de(v, especies$nombre_datos[k])
+    map_dfr(levels(droplevels(d0$Parcela)), function(pq) {
+      d <- filter(d0, Parcela != pq)
+      if (any(table(d$Treatment) == 0)) return(NULL)   # se quedaría sin un tratamiento
+      m <- ajustar(d, seleccionar(d, parcela)$modelo, parcela = parcela)
+      medias_y_contrastes(m) %>% filter(Treatment != "C") %>%
+        transmute(especie = especies$figura[k], contraste = as.character(Treatment),
+                  parcela_quitada = pq, efecto, p_dunnett)
+    })
+  }) %>%
+    group_by(especie, contraste) %>%
+    summarise(efecto_min = min(efecto), efecto_max = max(efecto),
+              p_dunnett_max = max(p_dunnett),
+              parcela_clave = parcela_quitada[which.max(p_dunnett)], .groups = "drop") %>%
+    mutate(especie = factor(especie, levels = especies$figura),
+           contraste = factor(contraste, levels = NIVELES)) %>%
+    arrange(especie, contraste)
+}
+```
+
+```{r ajuste}
+# Los dos modelos, para DBH, área basal y altura
+analisis <- map(MODELOS, function(M) map(VARIABLES, analizar, parcela = M$parcela))
+altura   <- if (HAY_ALTURA) map(MODELOS, function(M) analizar(V_ALTURA, parcela = M$parcela)) else NULL
+contrastes <- imap(MODELOS, function(M, id) tabla_contrastes_completa(analisis[[id]], M$sufijo))
+```
+
+# 4. Modelo A — Bloque
+
+`y ~ N + P (+ N:P) + (1 | Block)`. Cada árbol es una réplica. Es la misma
+estructura que en los cuadernos de δ18O, iWUE y δ13C.
+
+## 4.1 Selección N×P vs N+P
+
+```{r A_seleccion}
+knitr::kable(analisis$A$DBH$seleccion, digits = 3,
+             caption = paste("DBH (= área basal en escala log), escala", ESCALA))
+```
+
+## 4.2 Varianzas
+
+```{r A_varianzas}
+knitr::kable(tabla_varianzas(analisis$A$DBH), digits = 4,
+             caption = paste("DBH, escala", ESCALA))
+```
+
+## 4.3 Coeficientes
+
+En escala log, `exp(coef)` es la razón. En el modelo N + P, `exp(N)` es la
+razón de N frente a sin N.
+
+```{r A_coef}
+knitr::kable(tabla_coeficientes(analisis$A, MODELOS$A$sufijo))
+```
+
+## 4.4 Contrastes contra el control
+
+`sig` corresponde a `P_AJUSTE`. Los IC 95 % no están ajustados. `df`:
+grados de libertad del contraste (Satterthwaite).
+
+```{r A_contrastes}
+mostrar_contrastes(contrastes$A)
+```
+
+## 4.5 Figuras
+
+```{r A_figuras}
+for (nv in names(VARIABLES)) {
+  arch <- c(DBH = "DBH", AB = "basal_area")[[nv]]
+  f1 <- construir_figura(analisis$A[[nv]]$resultados, VARIABLES[[nv]]$etiqueta)
+  guardar(f1, paste0("fig_", arch, "_emmeans_boxplot_", MODELOS$A$sufijo, "_Bernacchi_EN.png"))
+  f2 <- construir_figura(analisis$A[[nv]]$resultados, VARIABLES[[nv]]$etiqueta, solo_box = TRUE)
+  guardar(f2, paste0("fig_", arch, "_boxplot_only_", MODELOS$A$sufijo, "_Bernacchi_EN.png"))
+  print(f1)
+}
+```
+
+## 4.6 Quitar una parcela cada vez
+
+```{r A_loo}
+loo_A <- sin_una_parcela(VARIABLES$DBH, parcela = FALSE)
+write.csv(loo_A, paste0("leave_one_plot_out_DBH_", MODELOS$A$sufijo, "_Bernacchi_EN.csv"),
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(loo_A, digits = 3, caption = "DBH: rango del efecto y peor p de Dunnett")
+```
+
+## 4.7 Altura
+
+```{r A_altura}
+if (!HAY_ALTURA) cat("Sin datos de altura: sección omitida.\n") else
+tabla_contrastes(altura$A$resultados) %>%
+  transmute(especie, contraste, n_obs, n_parcelas, df = round(df, 1),
+            !!NOMBRE_EFECTO := formato_efecto(efecto, efecto_low, efecto_high),
+            p_none = round(p_none, 4), p_dunnett = round(p_dunnett, 4), sig) %>%
+  knitr::kable()
+```
+
+# 5. Modelo B — Bloque + Plot
+
+`y ~ N + P (+ N:P) + (1 | Block) + (1 | Plot)`. Los árboles de una misma
+parcela comparten un efecto de parcela, así que la réplica del tratamiento es
+la parcela. `Plot` se codifica como `Site_Plot` porque los números de parcela
+se repiten entre sitios.
+
+## 5.1 Selección N×P vs N+P
+
+```{r B_seleccion}
+knitr::kable(analisis$B$DBH$seleccion, digits = 3,
+             caption = paste("DBH (= área basal en escala log), escala", ESCALA))
+```
+
+## 5.2 Varianzas
+
+`var_parcela` = 0 (singular) significa que, en esa especie, los árboles de una
+parcela no se parecen más entre sí que los de parcelas distintas: ahí el modelo
+B da lo mismo que el A.
+
+```{r B_varianzas}
+knitr::kable(tabla_varianzas(analisis$B$DBH), digits = 4,
+             caption = paste("DBH, escala", ESCALA))
+```
+
+## 5.3 Coeficientes
+
+```{r B_coef}
+knitr::kable(tabla_coeficientes(analisis$B, MODELOS$B$sufijo))
+```
+
+## 5.4 Contrastes contra el control
+
+```{r B_contrastes}
+mostrar_contrastes(contrastes$B)
+```
+
+## 5.5 Figuras
+
+```{r B_figuras}
+for (nv in names(VARIABLES)) {
+  arch <- c(DBH = "DBH", AB = "basal_area")[[nv]]
+  f1 <- construir_figura(analisis$B[[nv]]$resultados, VARIABLES[[nv]]$etiqueta)
+  guardar(f1, paste0("fig_", arch, "_emmeans_boxplot_", MODELOS$B$sufijo, "_Bernacchi_EN.png"))
+  f2 <- construir_figura(analisis$B[[nv]]$resultados, VARIABLES[[nv]]$etiqueta, solo_box = TRUE)
+  guardar(f2, paste0("fig_", arch, "_boxplot_only_", MODELOS$B$sufijo, "_Bernacchi_EN.png"))
+  print(f1)
+}
+```
+
+**Pie de figura sugerido (inglés, modelo B):** *Stem diameter at breast height
+(DBH) / basal area per treatment. Boxplots and pale points: individual trees
+(log axis); filled points with bars: back-transformed estimated marginal means
+(geometric means) ± 95 % CI of a mixed model on log-transformed size
+(treatment fixed; block and plot random), N×P interaction retained only if
+supported by a likelihood-ratio test. Dashed line: control marginal mean (or
+control median, boxplot-only version). Symbols: contrast of each treatment
+against the control, Dunnett-adjusted within species (• p < 0.1, * p < 0.05,
+** p < 0.01, *** p < 0.001). Red n: cells with fewer than 3 trees. Background
+shade: elevation.* Para el modelo A, cambiar "block and plot random" por
+"block random".
+
+## 5.6 Quitar una parcela cada vez
+
+```{r B_loo}
+loo_B <- sin_una_parcela(VARIABLES$DBH, parcela = TRUE)
+write.csv(loo_B, paste0("leave_one_plot_out_DBH_", MODELOS$B$sufijo, "_Bernacchi_EN.csv"),
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(loo_B, digits = 3, caption = "DBH: rango del efecto y peor p de Dunnett")
+```
+
+## 5.7 Altura
+
+```{r B_altura}
+if (!HAY_ALTURA) cat("Sin datos de altura: sección omitida.\n") else
+tabla_contrastes(altura$B$resultados) %>%
+  transmute(especie, contraste, n_obs, n_parcelas, df = round(df, 1),
+            !!NOMBRE_EFECTO := formato_efecto(efecto, efecto_low, efecto_high),
+            p_none = round(p_none, 4), p_dunnett = round(p_dunnett, 4), sig) %>%
+  knitr::kable()
+```
+
+# 6. Comparación A vs B
+
+Mismo contraste, los dos modelos lado a lado. Donde la varianza de parcela es
+0, las columnas A y B coinciden. Donde no, B suele dar un efecto algo distinto
+(los árboles de una parcela pesan menos por separado), menos `df` y un p mayor.
+
+```{r comparacion}
+lado_a_lado <- function(ctA, ctB) {
+  sel <- function(ct, id) ct %>%
+    transmute(especie, contraste,
+              !!paste0("efecto_", id) := sprintf("%+.0f %%", 100 * (efecto - 1)),
+              !!paste0("df_", id) := round(df, 1),
+              !!paste0("p_dunnett_", id) := round(p_dunnett, 3),
+              !!paste0("sig_", id) := sig)
+  left_join(sel(ctA, "A"), sel(ctB, "B"), by = c("especie", "contraste"))
+}
+
+comparacion <- lado_a_lado(filter(contrastes$A, variable == "DBH"),
+                           filter(contrastes$B, variable == "DBH"))
+if (ESCALA != "log")   # en escala original el efecto es una diferencia, no una razón
+  comparacion <- comparacion %>% select(-starts_with("efecto_"))
+write.csv(comparacion, "comparison_block_vs_block_plot_DBH_Bernacchi_EN.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+knitr::kable(comparacion, caption = "DBH (en escala log, el área basal da los mismos p)")
+
+if (HAY_ALTURA) {
+  comparacion_altura <- lado_a_lado(tabla_contrastes(altura$A$resultados),
+                                    tabla_contrastes(altura$B$resultados))
+  knitr::kable(comparacion_altura, caption = "Altura")
+}
+```
+
+**AIC de los dos modelos** (ajustados por REML con la misma parte fija, así
+que se pueden comparar). Diferencia < 2: los datos no distinguen entre
+ellos. El LRT para `(1 | Plot)` está en el límite del espacio de parámetros
+(varianza ≥ 0), así que el p del χ² se divide entre 2 (p = 1 cuando la
+varianza de parcela es 0).
+
+```{r comparacion_aic}
+comparar_aic <- function(aA, aB, nv) {
+  map_dfr(especies$figura, function(sp) {
+    rA <- aA$resultados[[sp]]; rB <- aB$resultados[[sp]]
+    misma_fija <- identical(rA$modelo, rB$modelo)   # REML solo compara con la misma parte fija
+    p <- NA
+    if (misma_fija) {
+      lrt <- suppressMessages(anova(rA$m, rB$m, refit = FALSE))
+      # mezcla 50:50 de chi2(0) y chi2(1): p/2 si el estadístico es > 0; si es 0, p = 1
+      p <- if (lrt$Chisq[2] > 1e-8) lrt$`Pr(>Chisq)`[2] / 2 else 1
+    }
+    data.frame(variable = nv, especie = sp, AIC_A = AIC(rA$m), AIC_B = AIC(rB$m),
+               p_LRT_parcela = p)
+  })
+}
+bind_rows(comparar_aic(analisis$A$DBH, analisis$B$DBH, "DBH"),
+          if (HAY_ALTURA) comparar_aic(altura$A, altura$B, "Altura")) %>%
+  knitr::kable(digits = 3)
+```
+
+# 7. Sensibilidad: escala y atípicos
+
+Para cada modelo (A y B) se repite el contraste en escala log y original, y
+sin los árboles con |z| > `Z_ATIPICO` (z en log dentro de cada especie). Si
+ningún árbol pasa el umbral, ese escenario se omite.
+
+```{r sensibilidad}
+quitar_atipicos <- function(d) {
+  z <- (log(d$valor) - mean(log(d$valor))) / sd(log(d$valor))
+  d[abs(z) <= Z_ATIPICO, ]
+}
+
+atipicos <- map_dfr(seq_len(nrow(especies)), function(k) {
+  d <- datos_de(VARIABLES$DBH, especies$nombre_datos[k])
+  z <- (log(d$valor) - mean(log(d$valor))) / sd(log(d$valor))
+  d %>% mutate(z = z) %>% filter(abs(z) > Z_ATIPICO) %>%
+    transmute(especie = especies$figura[k], TreeID, Plot, Treatment, DBH_cm = valor, z)
+})
+if (nrow(atipicos)) knitr::kable(atipicos, digits = 2) else cat("Ningún árbol con |z| >", Z_ATIPICO, "\n")
+
+escenarios <- expand.grid(variable = names(VARIABLES), escala = c("log", "original"),
+                          modelo_id = names(MODELOS),
+                          atipicos = if (nrow(atipicos)) c("todos", "sin atípicos") else "todos",
+                          stringsAsFactors = FALSE)
+
+ESCALA_GUARDADA <- ESCALA
+sens <- pmap_dfr(escenarios, function(variable, escala, modelo_id, atipicos) {
+  ESCALA <<- escala
+  TR  <<- if (escala == "log") log else identity
+  INV <<- if (escala == "log") exp else identity
+  filtro <- if (atipicos == "todos") function(d) d else quitar_atipicos
+  a <- analizar(VARIABLES[[variable]], parcela = MODELOS[[modelo_id]]$parcela, filtro = filtro)
+  medias_C <- map_dbl(a$resultados, ~ .x$rej$media[.x$rej$Treatment == "C"])
+  ct <- tabla_contrastes(a$resultados)
+  # efecto en % del control, comparable entre escalas
+  ct$efecto_pct <- if (escala == "log") 100 * (ct$efecto - 1)
+                   else 100 * ct$efecto / medias_C[ct$especie]
+  mutate(ct, variable = variable, escala = escala, modelo_efectos = modelo_id,
+         atipicos = atipicos)
+})
+ESCALA <- ESCALA_GUARDADA
+TR  <- if (ESCALA == "log") log else identity
+INV <- if (ESCALA == "log") exp else identity
+
+write.csv(select(sens, -p_fig), "sensitivity_DBH_basal_area_Bernacchi_EN.csv",
+          row.names = FALSE, fileEncoding = "UTF-8")
+
+sens %>%
+  mutate(escenario = paste(modelo_efectos, escala, atipicos, sep = " / "),
+         celda = sprintf("%+.0f%% %s", efecto_pct, sig)) %>%
+  select(variable, especie, contraste, escenario, celda) %>%
+  tidyr::pivot_wider(names_from = escenario, values_from = celda) %>%
+  knitr::kable(caption = "Efecto en % del control; columnas = modelo / escala / atípicos")
+```
+
+# 8. Observaciones
+
+Escritas con los datos de `data_for_R_Bernacchi.xlsx` a fecha 09/12/2026
+(escala log, Dunnett). Si cambian los datos, revisa este texto contra las
+tablas de arriba.
+
+**Unidades (sección 3).** Hay 83 árboles en 48 parcelas (13 de *P. torta*,
+9 de *C. racemosa*, 15 de *H. purpurascens* y 11 de *W. loxensis*), con 1–4
+árboles por parcela. No todas las especies están en los 4 bloques: *Clarisia*
+falta en el bloque 1 y *Weinmannia* en el 4. Además faltan celdas sueltas, como
+*P. torta* N en el bloque 2, *P. torta* C en el bloque 4 y *Hedyosmum* N+P en el
+bloque 2. Varios tratamientos se apoyan en 1–3 parcelas, así que la
+replicación real es pequeña aunque haya 5–9 árboles.
+
+**¿Importa la parcela?** Solo en ***Hedyosmum***. En *P. torta*,
+*C. racemosa* y *W. loxensis* la varianza de parcela es 0 (ICC = 0): los
+árboles de una parcela no se parecen más entre sí que los de otras parcelas,
+y **los modelos A y B dan exactamente los mismos resultados** en DBH y área
+basal. En *Hedyosmum* el ICC es ≈ 0.65 y el modelo B se ajusta claramente
+mejor (AIC 33.3 frente a 38.3; LRT de la parcela p ≈ 0.004). Ahí el modelo
+correcto es el B. La varianza de bloque es 0 en todas las especies y en los
+dos modelos.
+
+**DBH y área basal — Modelo A (Bloque).** Un solo efecto: *Hedyosmum* con N,
++75 % en DBH (×3.1 en área basal), p Dunnett = 0.034. Todo lo demás, n.s.
+
+**DBH y área basal — Modelo B (Bloque + Plot).** Ningún efecto. El de N en
+*Hedyosmum* baja a +51 % (×2.3 en área basal) con p Dunnett = 0.16. La
+diferencia viene de la parcela CaNu 15 (N), con tres árboles de 11–27 cm
+(TreeID 1538, 1547, 1557) frente a 3–10 cm en el resto. El modelo A cuenta
+esos tres árboles como tres réplicas independientes; el B los cuenta, en buena
+medida, como una sola parcela grande.
+
+**Las otras especies (igual en A y B).** *P. torta*: tendencia positiva (N
++19 %, P +18 %, N+P +40 % en DBH), sin significación (p ≥ 0.46) y con IC muy
+anchos. *C. racemosa*: sin patrón, 1 árbol en N. *W. loxensis*: sin efecto
+(±4 %).
+
+**Altura** (solo si el Excel trae `height_2024`; estos números son de la
+versión del Excel con 83 alturas). *Hedyosmum* responde en los dos modelos: N +52 % (A, p = 0.007) /
++49 % (B, p = 0.018) y N+P +72 % (A, p = 0.027) / +68 % (B, p = 0.042). La
+altura casi no tiene varianza de parcela en *Hedyosmum* (LRT p ≈ 0.13), así que
+este resultado no depende de la elección de modelo. Es el efecto de tamaño más
+sólido. Ojo: la altura de *Hedyosmum* está anotada en metros enteros o medios.
+
+**Qué modelo usar.** El B (Bloque + Plot) respeta el diseño: el tratamiento se
+asigna a la parcela, no al árbol. Donde la parcela no aporta varianza, da lo
+mismo que el A, así que no se pierde nada usándolo. Si en los cuadernos de
+δ18O, iWUE y δ13C se mantiene el A, conviene al menos comprobar allí la
+varianza de parcela. Si es 0, los resultados son válidos; si no, deberían
+repetirse con el B.
+
+**Limitación de diseño.** El DBH de 2024 es un estado, no un crecimiento. Sin
+el DBH inicial de los mismos árboles, una diferencia entre tratamientos puede
+venir de qué árboles se eligieron para muestrear hojas. El incremento de DBH,
+o el área basal por parcela con todos los árboles, sería la prueba directa.
+
+**Mensaje general.** Con el modelo que respeta el diseño (B), la fertilización
+no cambia el DBH ni el área basal de los árboles muestreados. La única señal
+es *Hedyosmum* a 3000 m con N: más alto de forma robusta y más grueso en
+tendencia. Esto encaja con la limitación por N esperable a esa elevación, pero
+en DBH depende de una parcela.
+
+# Archivos que genera
+
+Cada modelo genera sus propios archivos, con el sufijo `_block` (modelo A) o
+`_block_plot` (modelo B):
+
+- `models_DBH_basal_area_<sufijo>_Bernacchi_EN.csv` — coeficientes en el formato de tu tabla.
+- `contrasts_vs_control_DBH_basal_area_<sufijo>_Bernacchi_EN.csv` — contrastes contra el control (con `n_parcelas` y `df`).
+- `fig_DBH_emmeans_boxplot_<sufijo>_Bernacchi_EN.png`, `fig_basal_area_emmeans_boxplot_<sufijo>_Bernacchi_EN.png` — emmeans + boxplot.
+- `fig_DBH_boxplot_only_<sufijo>_Bernacchi_EN.png`, `fig_basal_area_boxplot_only_<sufijo>_Bernacchi_EN.png` — solo boxplot (iguales en A y B: no dependen del modelo).
+- `leave_one_plot_out_DBH_<sufijo>_Bernacchi_EN.csv` — quitando una parcela cada vez.
+
+Comunes:
+
+- `comparison_block_vs_block_plot_DBH_Bernacchi_EN.csv` — A y B lado a lado (sección 6).
+- `sensitivity_DBH_basal_area_Bernacchi_EN.csv` — todos los escenarios de la sección 7.
+
+```{r sesion}
+sessionInfo()
+```
